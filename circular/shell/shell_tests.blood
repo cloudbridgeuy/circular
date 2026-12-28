@@ -82,3 +82,136 @@ test "a key already in use is refused with a clear error and nothing is saved" {
         assert std.json.encode(listed_teams()?) == r#"[{"key":"BLD","name":"Builders"}]"#
     }
 }
+
+priv layer Db.Capped: Db needs { Db } {
+    fn run(statement: str, params: [str]) -> Vec<Vec<str>> fails { StorageError } {
+        let rows = Db.run(statement, params)?
+        if std.json.encode(rows.clone()).len() > 65536 {
+            fail StorageError.TooLarge
+        }
+        rows
+    }
+}
+
+priv struct Page {
+    keys: Vec<str>
+    after: Option<str>
+}
+
+priv fn page(arguments: str) -> Page needs { Db } fails { std.json.Bad } {
+    let reply = std.bytes.of_str(call("list_teams", arguments))
+    let content = std.json.Cursor.new(reply).field("result")?.field("structuredContent")?
+    let teams = content.field("teams")?.decode<Vec<ListedTeam>>()?
+    Page { keys: [team.key.clone() for team in teams], after: content.opt_str("after")? }
+}
+
+priv fn key_of(index: u64) -> str {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let first = index / 26
+    let second = index % 26
+    "${letters[first..first + 1]}${letters[second..second + 1]}"
+}
+
+priv fn created(key: str, name: str) -> bool needs { Db } fails { std.json.Bad } {
+    !refused(call("create_team", "{\"key\":\"$key\",\"name\":\"$name\"}"))?
+}
+
+priv fn repeated(piece: str, times: u64) -> str {
+    let text = ""
+    for _ in 0..times {
+        text.push(piece)
+    }
+    text
+}
+
+priv fn after_arguments(after: str) -> str {
+    "{\"after\":\"$after\"}"
+}
+
+test "a name of 100 code points is accepted and 101 is refused with nothing saved" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        let longest = repeated("𝔅", 100)
+        assert created("AA", "  $longest  ")?
+        let reply = call("create_team", "{\"key\":\"AB\",\"name\":\"${repeated("𝔅", 101)}\"}")
+        assert refused(reply)?
+        assert reply.contains("at most 100 characters")
+        assert std.json.encode(listed_teams()?) == "[{\"key\":\"AA\",\"name\":\"$longest\"}]"
+    }
+}
+
+test "a page holds at most 50 teams and following the pages reaches every team" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        let expected: Vec<str> = []
+        for index in 0..100 {
+            assert created(key_of(index), "Team")?
+            expected.push(key_of(index))
+        }
+        let first = page("{}")?
+        assert first.keys.len() == 50
+        assert first.after.is_some()
+        let second = page(after_arguments(first.after ?? ""))?
+        assert second.keys.len() == 50
+        assert second.after.is_none()
+        let reached = first.keys.clone()
+        for key in second.keys {
+            reached.push(key.clone())
+        }
+        assert std.json.encode(reached) == std.json.encode(expected)
+        for arguments in [r#"{"after":""}"#, r#"{"after":"A1"}"#, r#"{"after":5}"#] {
+            let reply = call("list_teams", arguments)
+            assert refused(reply)?
+            assert reply.contains("after")
+        }
+    }
+}
+
+test "teams that existed at the start appear exactly once when teams are created between pages" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        let expected: Vec<str> = []
+        for index in 26..86 {
+            assert created(key_of(index), "Team")?
+            expected.push(key_of(index))
+        }
+        let first = page("{}")?
+        assert first.after.is_some()
+        assert created("AA", "Before the position")?
+        assert created("ZZ", "After the position")?
+        let second = page(after_arguments(first.after ?? ""))?
+        assert second.after.is_none()
+        let original: Vec<str> = []
+        for keys in [first.keys.clone(), second.keys.clone()] {
+            for key in keys {
+                if key != "AA" && key != "ZZ" {
+                    original.push(key.clone())
+                }
+            }
+        }
+        assert std.json.encode(original) == std.json.encode(expected)
+    }
+}
+
+test "every team is listed when the stored teams exceed one 64 KiB read" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+        let name = repeated("𝔅", 100)
+        let expected: Vec<str> = []
+        for index in 0..200 {
+            assert created(key_of(index), name)?
+            expected.push(key_of(index))
+        }
+        let everything = try Db.run("SELECT key, name FROM teams", [])
+        assert everything is .Err(.TooLarge)
+        let reached: Vec<str> = []
+        let arguments = "{}"
+        loop {
+            assert !refused(call("list_teams", arguments))?
+            let current = page(arguments)?
+            for key in current.keys {
+                reached.push(key.clone())
+            }
+            let .Some(after) = current.after.clone() else { break }
+            assert reached.len() < expected.len()
+            arguments = after_arguments(after)
+        }
+        assert std.json.encode(reached) == std.json.encode(expected)
+    }
+}

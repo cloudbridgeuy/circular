@@ -1,5 +1,10 @@
 namespace circular.shell
 
+priv const PAGE_SIZE: u64 = 50
+
+@derive(Copy, Show)
+priv struct InvalidAfter {}
+
 @derive(std.Json)
 priv struct TeamRecord {
     key: str
@@ -9,18 +14,22 @@ priv struct TeamRecord {
 @derive(std.Json)
 priv struct TeamList {
     teams: Vec<TeamRecord>
+    @std.Json(omit_empty)
+    after: Option<str>
 }
 
 priv fn run_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
     try {
-        if call.name == "create_team" { create_team(call)? } else { list_teams()? }
+        if call.name == "create_team" { create_team(call)? } else { list_teams(call)? }
     } catch {
         circular.core.TeamKeyError.NotTwoToFiveLetters => refusal("a team key is 2 to 5 letters"),
         circular.core.TeamNameError.Blank => refusal("a team name must not be blank"),
+        circular.core.TeamNameError.TooLong => refusal("a team name has at most 100 characters"),
         circular.core.CreateTeamError.KeyInUse { key } => refusal("team key ${circular.core.TeamKey.as_str(key)} is already in use"),
         StorageError.Failed => refusal("storage failed"),
         StorageError.TooLarge => refusal("the stored teams are too large to read"),
         StorageError.Unreadable => refusal("the stored teams are unreadable"),
+        InvalidAfter { .. } => refusal("list_teams: after must be the after value of a previous reply"),
         std.json.Bad { .. } => refusal("create_team needs a string key and a string name"),
         mcp.Error { .. } => refusal("the result could not be encoded"),
     }
@@ -49,10 +58,32 @@ priv fn create_team(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
     mcp.Tool.Result.structured(record)?
 }
 
-priv fn list_teams() -> mcp.Tool.Result needs { Db } fails { StorageError, mcp.Error } {
+priv fn list_teams(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails { InvalidAfter, StorageError, mcp.Error } {
+    let position = position_of(call.arguments_raw)?
     ensure_schema()?
-    let teams = stored_teams("SELECT key, name FROM teams ORDER BY key", [])?
-    mcp.Tool.Result.structured(TeamList { teams: [record_of(team) for team in teams] })?
+    let teams = stored_teams("SELECT key, name FROM teams WHERE key > ? ORDER BY key LIMIT ${PAGE_SIZE + 1}", [position])?
+    let records = [record_of(team) for team in teams]
+    let after: Option<str> = .None
+    if records.len() > PAGE_SIZE {
+        records.truncate(PAGE_SIZE)
+        after = .Some(records[PAGE_SIZE - 1].key.clone())
+    }
+    mcp.Tool.Result.structured(TeamList { teams: records, after })?
+}
+
+priv fn position_of(arguments: str) -> str fails { InvalidAfter } {
+    try {
+        let json = std.bytes.of_str(arguments)
+        if std.json.Cursor.new(json).get_field("after")? is .Some(after) {
+            let key = circular.core.TeamKey.parse(after.as_str()?)?
+            circular.core.TeamKey.as_str(key).to_owned()
+        } else {
+            ""
+        }
+    } catch {
+        std.json.Bad { .. } => fail InvalidAfter {},
+        circular.core.TeamKeyError.NotTwoToFiveLetters => fail InvalidAfter {},
+    }
 }
 
 priv fn ensure_schema() needs { Db } fails { StorageError } {
@@ -74,6 +105,7 @@ priv fn stored_teams(query: str, params: [str]) -> Vec<circular.core.Team> needs
         } catch {
             circular.core.TeamKeyError.NotTwoToFiveLetters => fail StorageError.Unreadable,
             circular.core.TeamNameError.Blank => fail StorageError.Unreadable,
+            circular.core.TeamNameError.TooLong => fail StorageError.Unreadable,
         }
     }
     teams

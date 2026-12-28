@@ -43,11 +43,14 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
     let create_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"key":{"type":"string","description":"2 to 5 ASCII letters"},"name":{"type":"string"}},"required":["key","name"]}"#,
     )?
+    let list_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
+    )?
     let catalog = mcp.Catalog.new(
         mcp.Catalog.Spec {
             tools: [
                 mcp.Tool.new("create_team", "Create a team.", move create_schema),
-                mcp.Tool.new("list_teams", "List all teams, ordered by key.", mcp.Schema.empty_object()),
+                mcp.Tool.new("list_teams", "List teams ordered by key, at most 50 per call.", move list_schema),
             ],
         },
     )?
