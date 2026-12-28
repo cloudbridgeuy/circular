@@ -16,10 +16,10 @@ const other = await crypto.subtle.generateKey(algorithm, true, ['sign', 'verify'
 const jwk = { ...await crypto.subtle.exportKey('jwk', keys.publicKey), kid: 'key', alg: 'RS256', use: 'sig' };
 const team = 'example.cloudflareaccess.com';
 const audience = 'circular-audience';
-const config = { ACCESS_TEAM_DOMAIN: team, ACCESS_AUD: audience };
+const config = { ACCESS_TEAM_DOMAIN: team, ACCESS_AUD: audience, OWNER_EMAIL: 'Owner@example.com' };
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 async function token(claims = {}, key = keys.privateKey) {
-  const payload = { iss: `https://${team}`, aud: [audience], exp: Math.floor(Date.now() / 1000) + 300, ...claims };
+  const payload = { iss: `https://${team}`, aud: [audience], email: 'owner@example.com', exp: Math.floor(Date.now() / 1000) + 300, ...claims };
   const data = `${encode({ alg: 'RS256', kid: 'key', typ: 'JWT' })}.${encode(payload)}`;
   const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(data));
   return `${data}.${Buffer.from(signature).toString('base64url')}`;
@@ -61,9 +61,9 @@ async function check(context, cases) {
     const result = await worker.fetch(request, env);
     const passed = c.allow
       ? result === response && forwards === 1 && touches === 2
-      : [401, 403].includes(result.status) && touches === 0 && forwards === 0;
+      : (c.status === undefined ? [401, 403].includes(result.status) : result.status === c.status) && touches === 0 && forwards === 0;
     if (!passed) {
-      const expected = c.allow ? 'DO response, 2 DO accesses, 1 forward' : '401/403, no DO access';
+      const expected = c.allow ? 'DO response, 2 DO accesses, 1 forward' : `${c.status ?? '401/403'}, no DO access`;
       failures.push(`${c.name}: status=${result.status}, DO accesses=${touches}, forwards=${forwards}; expected ${expected}`);
     }
   }
@@ -125,6 +125,25 @@ test('AC2: invalid assertions deny before Durable Object lookup', async context 
     { name: 'missing expiry', jwt: await token({ exp: undefined }) },
     { name: 'bad signature', jwt: await token({}, other.privateKey) },
   ].map(c => ({ ...c, env: config }));
+  assert.deepEqual((await check(context, cases)).failures, []);
+});
+
+test('missing or whitespace-only owner email denies before Durable Object lookup', async context => {
+  const jwt = await token();
+  const cases = [
+    { name: 'missing', env: { ACCESS_TEAM_DOMAIN: team, ACCESS_AUD: audience }, jwt, status: 403 },
+    { name: 'whitespace', env: { ...config, OWNER_EMAIL: '   ' }, jwt, status: 403 },
+  ];
+  assert.deepEqual((await check(context, cases)).failures, []);
+});
+
+test('different email denies before Durable Object lookup', async context => {
+  const cases = [{ name: 'different email', env: config, jwt: await token({ email: 'other@example.com' }), status: 403 }];
+  assert.deepEqual((await check(context, cases)).failures, []);
+});
+
+test('absent email claim denies before Durable Object lookup', async context => {
+  const cases = [{ name: 'absent email', env: config, jwt: await token({ email: undefined }), status: 403 }];
   assert.deepEqual((await check(context, cases)).failures, []);
 });
 

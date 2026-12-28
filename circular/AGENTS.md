@@ -35,4 +35,4 @@ Run these from `circular/`, with `blood` on `PATH`. Local only: never log in or 
 | Access tests | `npm run test:auth` |
 | Restart check | `npm run test:restart` |
 
-Cloudflare Access requires `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` configured for deployed requests. The restart check sets `LOCAL_ACCESS_BYPASS=1` for loopback requests only; do not configure this variable in Wrangler deployment settings.
+Cloudflare Access requires `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, and `OWNER_EMAIL` configured for deployed requests. The owner email is matched case-insensitively against the Access assertion email. The restart check sets `LOCAL_ACCESS_BYPASS=1` for loopback requests only; do not configure this variable in Wrangler deployment settings.

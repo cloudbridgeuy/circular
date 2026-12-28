@@ -11,7 +11,8 @@ async function verifyAccess(request, env) {
     if (env.LOCAL_ACCESS_BYPASS === "1" && (hostname === "localhost" || hostname === "127.0.0.1")) return true;
     const team = env.ACCESS_TEAM_DOMAIN?.trim() ?? "";
     const audience = env.ACCESS_AUD?.trim() ?? "";
-    if (!team || !audience || team.length > 253) return false;
+    const ownerEmail = env.OWNER_EMAIL?.trim().toLowerCase() ?? "";
+    if (!team || !audience || !ownerEmail || team.length > 253) return false;
     const labels = team.split(".");
     if (!labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) return false;
     const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
@@ -25,6 +26,7 @@ async function verifyAccess(request, env) {
     if (!header || header.alg !== "RS256") return false;
     if (typeof header.kid !== "string" || !header.kid.trim()) return false;
     if (!claims || claims.iss !== `https://${team}`) return false;
+    if (typeof claims.email !== "string" || claims.email.trim().toLowerCase() !== ownerEmail) return false;
     const audiences = typeof claims.aud === "string" ? [claims.aud] : claims.aud;
     if (!Array.isArray(audiences) || !audiences.every(value => typeof value === "string")) return false;
     if (!audiences.includes(audience)) return false;
