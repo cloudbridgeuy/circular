@@ -1,4 +1,4 @@
-namespace circular.shell
+namespace circular.mcp
 
 @derive(Copy, Show)
 pub enum StorageError {

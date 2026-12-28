@@ -23,8 +23,22 @@ for dir in */; do
   fi
 done
 
-strays=$(find . -path './.*' -prune -o -name '*.blood' -print |
-  sed 's|^\./||' | grep -v -e '^workspace\.blood$' -e '^[^/]*/core/' -e '^[^/]*/shell/')
+shell_manifests=()
+for file in */*/package.blood; do
+  [[ "$file" != */lib/package.blood ]] && [ -f "$file" ] && shell_manifests+=("$file")
+done
+
+strays=""
+while IFS= read -r file; do
+  [ "$file" = "workspace.blood" ] && continue
+  IFS=/ read -r project layer package rest <<<"$file"
+  if [ "$layer" = lib ]; then
+    [ -n "$rest" ] && [ -f "$project/lib/$package/package.blood" ] && continue
+  elif [ -n "$package" ]; then
+    [ -f "$project/$layer/package.blood" ] && continue
+  fi
+  strays="$strays$file"$'\n'
+done < <(find . -path './.*' -prune -o -name '*.blood' -print | sed 's|^\./||')
 
 now() { perl -MTime::HiRes=time -e 'printf "%.2f", time'; }
 
@@ -60,81 +74,104 @@ tests_unchanged() {
 }
 
 build_entries() {
-  local project entry target found=""
-  for project in ${projects[@]+"${projects[@]}"}; do
-    [ -f "$project/shell/package.blood" ] || continue
+  local file project entry target found=""
+  for file in ${shell_manifests[@]+"${shell_manifests[@]}"}; do
+    entry=$(manifest_string "$file" entry)
+    [ -n "$entry" ] || continue
+    project=${file%%/*}
     target=()
     [ -f "$project/wrangler.jsonc" ] && target=(--target wasm32-unknown-unknown --emit cdylib)
-    for entry in $(perl -ne 'print "$1\n" if /^\s*entry:\s*"([^"]+)"/' "$project/shell/package.blood"); do
-      found=1
-      blood build "$entry" ${target[@]+"${target[@]}"} -o "$logs/$entry.bin" || return 1
-    done
+    found=1
+    blood build "$entry" ${target[@]+"${target[@]}"} -o "$logs/$entry.bin" || return 1
   done
-  [ -n "$found" ] || { echo "no entry in any <name>/shell/package.blood"; return 1; }
+  [ -n "$found" ] || { echo "no entry in any shell package.blood"; return 1; }
 }
 
-manifest() { perl -0pe 's{^\s*//.*$}{}mg' "$1"; }
+manifest() { perl -0pe 's{"(?:\\.|[^"\\])*"(*SKIP)(*F)|//[^\n]*}{}g' "$1"; }
 
-top_level() { manifest "$1" | perl -0pe '1 while s/(\{[^{}]*)\{[^{}]*\}/$1/'; }
+top_level() {
+  manifest "$1" | perl -0pe '
+    s/\A\s*Package\s*\{//;
+    1 while s/"(?:\\.|[^"\\])*"(*SKIP)(*F)|\{(?:[^{}"]|"(?:\\.|[^"\\])*")*\}//g;
+  '
+}
+
+manifest_string() {
+  top_level "$1" | perl -0ne '
+    BEGIN { $field = shift }
+    print "$1\n" if /"(?:\\.|[^"\\])*"(*SKIP)(*F)|(?:^|,)\s*\Q$field\E\s*:\s*"([^"]+)"/m;
+  ' "$2"
+}
 
 layout_violations() {
-  local project layer
-
+  local project file found
   for project in ${projects[@]+"${projects[@]}"}; do
-    for layer in core shell; do
-      [ -f "$project/$layer/package.blood" ] || echo "$project/$layer: no package.blood"
+    [ -f "$project/lib/core/package.blood" ] || echo "$project/lib/core: no package.blood"
+    found=""
+    for file in ${shell_manifests[@]+"${shell_manifests[@]}"}; do
+      [[ "$file" == "$project/"* ]] && { found=1; break; }
     done
+    [ -n "$found" ] || echo "$project: no shell package.blood"
     if [ ! -f "$project/AGENTS.md" ]; then
       echo "$project: no AGENTS.md"
     elif ! grep -qF '../.ralph/AGENTS.md' "$project/AGENTS.md"; then
       echo "$project/AGENTS.md: does not reference ../.ralph/AGENTS.md"
     fi
   done
-  [ -z "$strays" ] || sed 's/$/: outside <name>\/core and <name>\/shell/' <<<"$strays"
+  [ -z "$strays" ] || sed '/^$/d; s/$/: outside a project package/' <<<"$strays"
 }
 
 purity_violations() {
-  local project file items shells dep cores=() shell_manifests=()
+  local project file items shell_file shell_names="" shell_dirs="" dep resolved libraries=()
 
-  [ ${#projects[@]} -gt 0 ] || return 0
+  [ -n "${projects[*]-}" ] || return 0
   for project in "${projects[@]}"; do
-    [ -d "$project/core" ] && cores+=("$project/core")
-    [ -f "$project/shell/package.blood" ] && shell_manifests+=("$project/shell/package.blood")
+    [ -d "$project/lib" ] && libraries+=("$project/lib")
   done
 
-  shells=$(for file in ${shell_manifests[@]+"${shell_manifests[@]}"}; do
-    top_level "$file" | perl -ne 'print "$1\n" if /\bname:\s*"([^"]+)"/'
-  done)
-
-  for file in $(find ${cores[@]+"${cores[@]}"} /dev/null -name package.blood); do
-    top_level "$file" | grep -Eq 'caps:[[:space:]]*\[[[:space:]]*\]' || echo "$file: core must declare caps: []"
-    for dep in $(manifest "$file" | perl -ne 'print "$1\n" while /\bname:\s*"([^"]+)"/g'); do
-      grep -qxF "$dep" <<<"$shells" && echo "$file: core depends on shell $dep"
-    done
-    manifest "$file" | grep -Eq 'path:[[:space:]]*"[^"]*shell' && echo "$file: core depends on a shell path"
+  for shell_file in ${shell_manifests[@]+"${shell_manifests[@]}"}; do
+    while IFS= read -r file; do
+      [ -f "$file" ] || continue
+      shell_names="$shell_names$(manifest_string "$file" name)"$'\n'
+      shell_dirs="$shell_dirs$(cd "${file%/package.blood}" && pwd -P)"$'\n'
+    done < <(find "${shell_file%/package.blood}" -name package.blood)
   done
 
-  for file in $(find ${cores[@]+"${cores[@]}"} /dev/null -name '*.blood' ! -name '*_tests.blood' ! -name package.blood); do
+  while IFS= read -r file; do
+    top_level "$file" | perl -0777e '
+      $manifest = <STDIN> // "";
+      exit($manifest !~ /"(?:\\.|[^"\\])*"(*SKIP)(*F)|(?:^|,)\s*caps\s*:\s*\[\s*\]/m);
+    ' || echo "$file: library must declare caps: []"
+    while IFS= read -r dep; do
+      grep -qxF -- "$dep" <<<"$shell_names" && echo "$file: library depends on shell $dep"
+    done < <(manifest "$file" | perl -ne 'print "$1\n" while /\bname:\s*"([^"]+)"/g')
+    while IFS= read -r dep; do
+      resolved=$(cd "${file%/package.blood}" && perl -MCwd=abs_path -e 'print abs_path($ARGV[0]) // ""' "$dep")
+      [ -n "$resolved" ] && grep -qxF -- "$resolved" <<<"$shell_dirs" && echo "$file: library depends on shell path $dep"
+    done < <(manifest "$file" | perl -ne 'print "$1\n" while /\bpath:\s*"([^"]+)"/g')
+  done < <(find ${libraries[@]+"${libraries[@]}"} /dev/null -name package.blood)
+
+  while IFS= read -r file; do
     perl -0ne '
       s{^\s*//.*$}{}mg;
       while (/\@derive\s*\(([^)]*)\)/g) {
         for my $derive (grep { length } map { s/^\s+|\s+$//gr } split /,/, $1) {
-          print "$ARGV: core derives $derive\n" unless $derive =~ /^(std\.)?(Copy|Eq|Ord|Hash|Show|Default|Draw)$/;
+          print "$ARGV: library derives $derive\n" unless $derive =~ /^(std\.)?(Copy|Eq|Ord|Hash|Show|Default|Draw)$/;
         }
       }
-      print "$ARGV: core uses std.$1\n" while /\bstd\.(json|sql|http)\./g;
+      print "$ARGV: library uses std.$1\n" while /\bstd\.(json|sql|http)\b/g;
     ' "$file"
-  done
+  done < <(find ${libraries[@]+"${libraries[@]}"} /dev/null -name '*.blood' ! -name '*_tests.blood' ! -name package.blood)
 
   items=$(blood --json map --all --limit 1000000 "${projects[@]}") || { echo "blood map failed:"; jq -r '.diagnostics[]?' <<<"$items" 2>/dev/null || echo "$items"; return; }
   jq -r '
     if type != "array" or length == 0 then "blood map returned no items" else
       .[]
       | (.file | endswith("_tests.blood")) as $test_file
-      | (.file | test("^[^/]+/core/")) as $core
+      | (.file | test("^[^/]+/lib/")) as $library
       | if .kind == "test" and ($test_file | not) then "\(.file): inline test \(.name)"
-        elif $core and ($test_file | not) and (.sig | test("\\bneeds\\s*\\{")) then "\(.file): \(.name) declares needs"
-        elif $core and .kind == "impl" and (.sig | split(" for ")[0] | test("json|sql|http|proto|cbor|msgpack|yaml|toml|csv|xml|bind\\.pack|abi\\.|cli\\."; "i")) then "\(.file): core has wire impl \(.sig)"
+        elif $library and ($test_file | not) and (.sig | test("\\bneeds\\s*\\{")) then "\(.file): \(.name) declares needs"
+        elif $library and .kind == "impl" and (.sig | split(" for ")[0] | test("json|sql|http|proto|cbor|msgpack|yaml|toml|csv|xml|bind\\.pack|abi\\.|cli\\."; "i")) then "\(.file): library has wire impl \(.sig)"
         else empty end
     end
   ' <<<"$items" || echo "could not read blood map output"
@@ -152,7 +189,7 @@ started=$(now)
 
 [ -n "$since" ] && { run tests-unchanged tests_unchanged; report tests-unchanged; }
 
-if [ ${#projects[@]} -eq 0 ] && [ -z "$strays" ]; then
+if [ -z "${projects[*]-}" ] && [ -z "$strays" ]; then
   echo "no projects yet"
   exit "$failed"
 fi

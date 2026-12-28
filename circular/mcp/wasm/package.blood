@@ -1,8 +1,8 @@
 Package {
-    name: "circular.shell.wasm"
+    name: "circular.mcp.wasm"
     caps: []
     deps: [
-        Dep { name: "circular.shell", caps: [] }
+        Dep { name: "circular.mcp", caps: [] }
     ]
     ffi: Ffi {
         symbols: ["sql_exec", "handle"]

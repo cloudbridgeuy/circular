@@ -21,7 +21,7 @@ These outrank web pages.
 | Inner loop | `blood test` |
 | Type check | `blood check` |
 | Lint | `blood lint` |
-| Build | `blood build <name>.shell.main -o /tmp/<name>` |
+| Build | `blood build <name>.<shell-name>.main -o /tmp/<name>` |
 | Signatures | `blood map --sig <name>`, from the repository root |
 | **Gate** | `bin/gate` |
 | **Gate during green** | `bin/gate --since <red-commit>` |
@@ -32,35 +32,35 @@ At RED only the `test` step may fail.
 
 ## Layout
 
-Each project is a folder directly under the repository root: `<name>/AGENTS.md`,
-`<name>/CLAUDE.md`, `<name>/core` and `<name>/shell`. `core` and `shell` each have a
-`package.blood`, named `<name>.core` and `<name>.shell`. The namespace matches the package name.
-The root `workspace.blood` is the only workspace; its members are `["**"]`.
+Each project is a folder directly under the repository root with `<name>/AGENTS.md`,
+`<name>/CLAUDE.md`, a pure library at `<name>/lib/core`, optional additional pure libraries at
+`<name>/lib/<other>`, and at least one named shell at `<name>/<shell-name>` (excluding `lib`).
+Each package has a `package.blood`; its namespace matches its package name, such as
+`<name>.lib.core` or `<name>.<shell-name>`. The root `workspace.blood` is the only workspace;
+its members are `["**"]`.
 
 In `.ralph/`, only `AGENTS.md`, `config.toml` and `main-thread.md` are tracked. Everything else
 there belongs to the chat program: never write to it.
 
 ## New project
 
-1. Create `<name>/core/package.blood`: `Package { name: "<name>.core", caps: [] }`, one field per
-   line.
-2. Create `<name>/shell/package.blood` with `name: "<name>.shell"`, `entry: "<name>.shell.main"`,
-   the `caps` it needs and `deps: [Dep { name: "<name>.core", caps: [] }]`.
+1. Create `<name>/lib/core/package.blood`: `Package { name: "<name>.lib.core", caps: [] }`, one field per line. Additional pure libraries may live under `<name>/lib/<other>`.
+2. Create at least one named shell (excluding `lib`) at `<name>/<shell-name>/package.blood` with `name: "<name>.<shell-name>"`, `entry: "<name>.<shell-name>.main"`, the `caps` it needs and `deps: [Dep { name: "<name>.lib.core", caps: [] }]`.
 3. Create `<name>/AGENTS.md`. Its first sentence is: Read `../.ralph/AGENTS.md` first. After it,
    write project-specific rules only.
 4. Create `<name>/CLAUDE.md` with two lines: `@AGENTS.md` and `@../.ralph/AGENTS.md`.
 
 `workspace.blood` needs no change.
 
-A WASM shell has a `wrangler.jsonc` in its project folder, and `bin/gate` builds its entry for `wasm32-unknown-unknown`. Its `extern service`, `@export`s and linker flags go in a child package `<name>/shell/wasm` (`<name>.shell.wasm`), and the shell's `entry` names an export there.
+A WASM shell has a `wrangler.jsonc` in its project folder, and `bin/gate` builds its entry for `wasm32-unknown-unknown`. Its `extern service`, `@export`s and linker flags go in a child package `<name>/<shell-name>/wasm` (`<name>.<shell-name>.wasm`), and the shell's `entry` names an export there.
 
 ## Architecture
 
-1. **Functional core, imperative shell.** `core` is a pure library: algebraic data types and pure
+1. **Functional core, imperative shell.** `<name>/lib/core` and any additional libraries under `<name>/lib` are pure libraries: algebraic data types and pure
    functions, `caps: []`, no `needs` in any non-test function, no I/O, no JSON/SQL/HTTP derives or
    wire shapes. Impossible states must not be representable. No raw strings or serialized values as
    domain data: use enums and small types with `priv` fields. Typed errors with `fails` are allowed.
-2. **Parse, don't validate.** `shell` holds all I/O, transports, protocols and wire shapes. Core
+2. **Parse, don't validate.** Each named shell holds all I/O, transports, protocols and wire shapes. Core
    owns each domain type's only constructor (for example `Sku.parse`); only the shell calls it with
    raw data. Every other core function takes already parsed types and never re-validates them. The
    shell depends on core, never the reverse.
@@ -75,7 +75,7 @@ A WASM shell has a `wrangler.jsonc` in its project folder, and `bin/gate` builds
 - `caps: []` does not stop a function declaring `needs { S }` and using access its caller passes
   in. The gate's purity check is what enforces rule 1.
 - Refined types (`type Percent = u64 where ...`) trap on a bad value; `.check()` returns an Option.
-- Core may derive only `Copy`, `Eq`, `Ord`, `Hash`, `Show`, `Default` and `std.Draw`.
+- Pure libraries may derive only `Copy`, `Eq`, `Ord`, `Hash`, `Show`, `Default` and `std.Draw`.
 
 ## Stubs for RED
 

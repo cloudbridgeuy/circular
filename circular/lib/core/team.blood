@@ -1,4 +1,4 @@
-namespace circular.core
+namespace circular.lib.core
 
 @derive(Eq, Show)
 pub struct TeamKey {

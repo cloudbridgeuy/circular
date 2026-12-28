@@ -1,10 +1,10 @@
 Package {
-    name: "circular.shell"
-    entry: "circular.shell.wasm.handle"
+    name: "circular.mcp"
+    entry: "circular.mcp.wasm.handle"
     caps: []
     test_caps: [.Clock, .Fs, .Stdio]
     deps: [
-        Dep { name: "circular.core", caps: [] }
+        Dep { name: "circular.lib.core", caps: [] }
         Dep { name: "mcp", source: .Blood, caps: [] }
         Dep { name: "jsonrpc", source: .Blood, caps: [] }
     ]

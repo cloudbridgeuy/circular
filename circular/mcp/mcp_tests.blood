@@ -1,4 +1,4 @@
-namespace circular.shell
+namespace circular.mcp
 
 priv struct Cells {
     values: Vec<str>

@@ -1,4 +1,0 @@
-Package {
-    name: "circular.core"
-    caps: []
-}

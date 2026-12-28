@@ -1,4 +1,4 @@
-namespace circular.shell
+namespace circular.mcp
 
 priv const PAGE_SIZE: u64 = 50
 
@@ -22,10 +22,10 @@ priv fn run_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
     try {
         if call.name == "create_team" { create_team(call)? } else { list_teams(call)? }
     } catch {
-        circular.core.TeamKeyError.NotTwoToFiveLetters => refusal("a team key is 2 to 5 letters"),
-        circular.core.TeamNameError.Blank => refusal("a team name must not be blank"),
-        circular.core.TeamNameError.TooLong => refusal("a team name has at most 100 characters"),
-        circular.core.CreateTeamError.KeyInUse { key } => refusal("team key ${circular.core.TeamKey.as_str(key)} is already in use"),
+        circular.lib.core.TeamKeyError.NotTwoToFiveLetters => refusal("a team key is 2 to 5 letters"),
+        circular.lib.core.TeamNameError.Blank => refusal("a team name must not be blank"),
+        circular.lib.core.TeamNameError.TooLong => refusal("a team name has at most 100 characters"),
+        circular.lib.core.CreateTeamError.KeyInUse { key } => refusal("team key ${circular.lib.core.TeamKey.as_str(key)} is already in use"),
         StorageError.Failed => refusal("storage failed"),
         StorageError.TooLarge => refusal("the stored teams are too large to read"),
         StorageError.Unreadable => refusal("the stored teams are unreadable"),
@@ -41,18 +41,18 @@ priv fn refusal(message: str) -> mcp.Tool.Result {
 
 priv fn create_team(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
-    circular.core.TeamKeyError,
-    circular.core.TeamNameError,
-    circular.core.CreateTeamError,
+    circular.lib.core.TeamKeyError,
+    circular.lib.core.TeamNameError,
+    circular.lib.core.CreateTeamError,
     StorageError,
     mcp.Error,
 } {
     let arguments = call.decode<TeamRecord>()?
-    let key = circular.core.TeamKey.parse(arguments.key)?
-    let name = circular.core.TeamName.parse(arguments.name)?
+    let key = circular.lib.core.TeamKey.parse(arguments.key)?
+    let name = circular.lib.core.TeamName.parse(arguments.name)?
     ensure_schema()?
-    let holders = stored_teams("SELECT key, name FROM teams WHERE key = ?", [circular.core.TeamKey.as_str(key).to_owned()])?
-    let team = circular.core.Team.create(move key, move name, holders)?
+    let holders = stored_teams("SELECT key, name FROM teams WHERE key = ?", [circular.lib.core.TeamKey.as_str(key).to_owned()])?
+    let team = circular.lib.core.Team.create(move key, move name, holders)?
     let record = record_of(team)
     let _ = Db.run("INSERT INTO teams (key, name) VALUES (?, ?)", [record.key.clone(), record.name.clone()])?
     mcp.Tool.Result.structured(record)?
@@ -75,14 +75,14 @@ priv fn position_of(arguments: str) -> str fails { InvalidAfter } {
     try {
         let json = std.bytes.of_str(arguments)
         if std.json.Cursor.new(json).get_field("after")? is .Some(after) {
-            let key = circular.core.TeamKey.parse(after.as_str()?)?
-            circular.core.TeamKey.as_str(key).to_owned()
+            let key = circular.lib.core.TeamKey.parse(after.as_str()?)?
+            circular.lib.core.TeamKey.as_str(key).to_owned()
         } else {
             ""
         }
     } catch {
         std.json.Bad { .. } => fail InvalidAfter {},
-        circular.core.TeamKeyError.NotTwoToFiveLetters => fail InvalidAfter {},
+        circular.lib.core.TeamKeyError.NotTwoToFiveLetters => fail InvalidAfter {},
     }
 }
 
@@ -90,30 +90,30 @@ priv fn ensure_schema() needs { Db } fails { StorageError } {
     let _ = Db.run("CREATE TABLE IF NOT EXISTS teams (key TEXT PRIMARY KEY, name TEXT NOT NULL)", [])?
 }
 
-priv fn stored_teams(query: str, params: [str]) -> Vec<circular.core.Team> needs { Db } fails { StorageError } {
+priv fn stored_teams(query: str, params: [str]) -> Vec<circular.lib.core.Team> needs { Db } fails { StorageError } {
     let rows = Db.run(query, params)?
-    let teams: Vec<circular.core.Team> = []
+    let teams: Vec<circular.lib.core.Team> = []
     for row in rows {
         if row.len() != 2 {
             fail StorageError.Unreadable
         }
         try {
-            teams.push(circular.core.Team {
-                key: circular.core.TeamKey.parse(row[0])?,
-                name: circular.core.TeamName.parse(row[1])?,
+            teams.push(circular.lib.core.Team {
+                key: circular.lib.core.TeamKey.parse(row[0])?,
+                name: circular.lib.core.TeamName.parse(row[1])?,
             })
         } catch {
-            circular.core.TeamKeyError.NotTwoToFiveLetters => fail StorageError.Unreadable,
-            circular.core.TeamNameError.Blank => fail StorageError.Unreadable,
-            circular.core.TeamNameError.TooLong => fail StorageError.Unreadable,
+            circular.lib.core.TeamKeyError.NotTwoToFiveLetters => fail StorageError.Unreadable,
+            circular.lib.core.TeamNameError.Blank => fail StorageError.Unreadable,
+            circular.lib.core.TeamNameError.TooLong => fail StorageError.Unreadable,
         }
     }
     teams
 }
 
-priv fn record_of(team: circular.core.Team) -> TeamRecord {
+priv fn record_of(team: circular.lib.core.Team) -> TeamRecord {
     TeamRecord {
-        key: circular.core.TeamKey.as_str(team.key).to_owned(),
-        name: circular.core.TeamName.as_str(team.name).to_owned(),
+        key: circular.lib.core.TeamKey.as_str(team.key).to_owned(),
+        name: circular.lib.core.TeamName.as_str(team.name).to_owned(),
     }
 }
