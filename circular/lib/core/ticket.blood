@@ -160,6 +160,20 @@ pub fn Ticket.create(
     Ticket { number, title, description, status: .Backlog }
 }
 
+pub fn Ticket.update(
+    move ticket: Ticket,
+    move title: Option<TicketTitle>,
+    move description: Option<TicketDescription>,
+    status: Option<TicketStatus>,
+) -> Ticket {
+    Ticket {
+        number: ticket.number,
+        title: title ?? ticket.title,
+        description: description ?? ticket.description,
+        status: status ?? ticket.status,
+    }
+}
+
 priv fn has_team(teams: [Team], key: TeamKey) -> bool {
     for team in teams {
         if team.key == key {

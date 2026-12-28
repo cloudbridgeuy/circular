@@ -308,3 +308,62 @@ test "a new ticket starts in Backlog with an empty description by default" {
         assert shown_ticket(read_ticket("BLD-1"))? == expected
     }
 }
+
+priv fn change_ticket(number: str, changes: str) -> str needs { Db } {
+    call("update_ticket", "{\"number\":\"$number\",$changes}")
+}
+
+priv fn roof_ticket() -> str {
+    r#"{"team":"BLD","title":"Fix the roof","description":"It leaks."}"#
+}
+
+priv fn stored_as(title: str, description: str, status: str) -> str {
+    "{\"number\":\"BLD-1\",\"team\":\"BLD\",\"title\":\"$title\",\"description\":\"$description\",\"status\":\"$status\"}"
+}
+
+test "a ticket title, description and status change one at a time without affecting the others" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert !refused(call("create_ticket", roof_ticket()))?
+        let retitled = change_ticket("BLD-1", r#""title":"  Fix the gutter ""#)
+        assert !refused(retitled)?
+        assert shown_ticket(retitled)? == stored_as("Fix the gutter", "It leaks.", "Backlog")
+        assert !refused(change_ticket("bld-1", r#""status":"Done""#))?
+        assert shown_ticket(read_ticket("BLD-1"))? == stored_as("Fix the gutter", "It leaks.", "Done")
+        assert !refused(change_ticket("BLD-1", r#""description":"""#))?
+        assert shown_ticket(read_ticket("BLD-1"))? == stored_as("Fix the gutter", "", "Done")
+        let invalid = change_ticket("BLD-1", r#""title":"   ","description":"Lost","status":"Todo""#)
+        assert refused(invalid)?
+        assert invalid.contains("a ticket title must not be blank")
+        assert shown_ticket(read_ticket("BLD-1"))? == stored_as("Fix the gutter", "", "Done")
+    }
+}
+
+test "a ticket moves to each of the five statuses and an unknown status is refused" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert !refused(call("create_ticket", roof_ticket()))?
+        for status in ["Todo", "In Progress", "Done", "Canceled", "Backlog"] {
+            assert !refused(change_ticket("BLD-1", "\"status\":\"$status\""))?
+            assert shown_ticket(read_ticket("BLD-1"))? == stored_as("Fix the roof", "It leaks.", status)
+        }
+        let unknown = change_ticket("BLD-1", r#""title":"Lost","status":"Blocked""#)
+        assert refused(unknown)?
+        assert unknown.contains("a ticket status is Backlog, Todo, In Progress, Done or Canceled")
+        assert shown_ticket(read_ticket("BLD-1"))? == stored_as("Fix the roof", "It leaks.", "Backlog")
+    }
+}
+
+test "changing a missing or malformed ticket number is refused and nothing is saved" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        let missing = change_ticket("BLD-1", r#""title":"Ghost""#)
+        assert refused(missing)?
+        assert missing.contains("ticket BLD-1 does not exist")
+        let malformed = change_ticket("BLD-x", r#""title":"Ghost""#)
+        assert refused(malformed)?
+        assert malformed.contains("a ticket number looks like BLD-1")
+        assert read_ticket("BLD-1").contains("ticket BLD-1 does not exist")
+        assert opened("BLD")? == "BLD-1"
+    }
+}
