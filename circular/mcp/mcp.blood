@@ -27,7 +27,12 @@ priv fn serve(request: [u8]) -> Vec<u8> needs { Db } fails { mcp.Error } {
     if session.feed(request) is .Some(event) {
         match move event {
             .CallTool(call) => {
-                let _ = session.reply_tool(call.id, run_tool(call))
+                let result = if call.name == "create_ticket" || call.name == "get_ticket" {
+                    run_ticket_tool(call)
+                } else {
+                    run_tool(call)
+                }
+                let _ = session.reply_tool(call.id, move result)
             }
             _ => (),
         }
@@ -46,11 +51,19 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
     let list_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
     )?
+    let create_ticket_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"team":{"type":"string","description":"the team key"},"title":{"type":"string"},"description":{"type":"string"}},"required":["team","title"]}"#,
+    )?
+    let get_ticket_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"number":{"type":"string","description":"a ticket number such as BLD-1"}},"required":["number"]}"#,
+    )?
     let catalog = mcp.Catalog.new(
         mcp.Catalog.Spec {
             tools: [
                 mcp.Tool.new("create_team", "Create a team.", move create_schema),
                 mcp.Tool.new("list_teams", "List teams ordered by key, at most 50 per call.", move list_schema),
+                mcp.Tool.new("create_ticket", "Create a ticket in a team.", move create_ticket_schema),
+                mcp.Tool.new("get_ticket", "Read a ticket by its number.", move get_ticket_schema),
             ],
         },
     )?

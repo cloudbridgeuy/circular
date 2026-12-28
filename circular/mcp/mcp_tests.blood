@@ -215,3 +215,96 @@ test "every team is listed when the stored teams exceed one 64 KiB read" {
         assert std.json.encode(reached) == std.json.encode(expected)
     }
 }
+
+@derive(std.Json)
+priv struct ShownTicket {
+    number: str
+    team: str
+    title: str
+    description: str
+    status: str
+}
+
+priv fn shown_ticket(reply: str) -> str fails { std.json.Bad } {
+    let content = std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?
+    std.json.encode(content.decode<ShownTicket>()?)
+}
+
+priv fn ticket_number(reply: str) -> str fails { std.json.Bad } {
+    let content = std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?
+    content.field("number")?.as_str()?
+}
+
+priv fn opened(team: str) -> str needs { Db } fails { std.json.Bad } {
+    ticket_number(call("create_ticket", "{\"team\":\"$team\",\"title\":\"Fix it\"}"))?
+}
+
+priv fn read_ticket(number: str) -> str needs { Db } {
+    call("get_ticket", "{\"number\":\"$number\"}")
+}
+
+test "a ticket gets the next number of its team and a number is never reused" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        assert opened("BLD")? == "BLD-1"
+        assert opened("bld")? == "BLD-2"
+        assert opened("OPS")? == "OPS-1"
+        let deleted = try Db.run("DELETE FROM tickets", [])
+        assert deleted.is_ok()
+        assert opened("BLD")? == "BLD-3"
+        assert opened("OPS")? == "OPS-2"
+    }
+}
+
+test "a ticket is read back by its number and an unknown or malformed number is refused" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        let reply = call("create_ticket", r#"{"team":"BLD","title":"  Fix the roof ","description":"It leaks."}"#)
+        assert !refused(reply)?
+        let expected = r#"{"number":"BLD-1","team":"BLD","title":"Fix the roof","description":"It leaks.","status":"Backlog"}"#
+        assert shown_ticket(read_ticket("BLD-1"))? == expected
+        assert shown_ticket(read_ticket("bld-1"))? == expected
+        for number in ["BLD-2", "OPS-1"] {
+            let unknown = read_ticket(number)
+            assert refused(unknown)?
+            assert unknown.contains("ticket $number does not exist")
+        }
+        for number in ["", "BLD", "BLD-", "-1", "BLD-0", "BLD-x", "BLD-+1", "BLD-1-1", "B-1", "BLD-18446744073709551616"] {
+            let malformed = read_ticket(number)
+            assert refused(malformed)?
+            assert malformed.contains("a ticket number looks like BLD-1")
+        }
+    }
+}
+
+test "a ticket without a title or in an unknown team is refused with nothing saved" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        for arguments in [r#"{"team":"BLD"}"#, r#"{"team":"BLD","title":""}"#, r#"{"team":"BLD","title":"   "}"#] {
+            let untitled = call("create_ticket", arguments)
+            assert refused(untitled)?
+            assert untitled.contains("title")
+        }
+        let homeless = call("create_ticket", r#"{"team":"OPS","title":"Fix it"}"#)
+        assert refused(homeless)?
+        assert homeless.contains("team OPS does not exist")
+        for number in ["BLD-1", "OPS-1"] {
+            assert read_ticket(number).contains("ticket $number does not exist")
+        }
+        assert created("OPS", "Operators")?
+        assert opened("BLD")? == "BLD-1"
+        assert opened("OPS")? == "OPS-1"
+    }
+}
+
+test "a new ticket starts in Backlog with an empty description by default" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        let reply = call("create_ticket", r#"{"team":"BLD","title":"Fix it"}"#)
+        assert !refused(reply)?
+        let expected = r#"{"number":"BLD-1","team":"BLD","title":"Fix it","description":"","status":"Backlog"}"#
+        assert shown_ticket(reply)? == expected
+        assert shown_ticket(read_ticket("BLD-1"))? == expected
+    }
+}

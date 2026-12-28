@@ -1,0 +1,178 @@
+namespace circular.lib.core
+
+@derive(Eq, Show)
+pub struct TicketTitle {
+    priv text: str
+}
+
+@derive(Eq, Show)
+pub struct TicketDescription {
+    priv text: str
+}
+
+@derive(Eq, Show)
+pub struct TicketNumber {
+    priv team: TeamKey
+    priv seq: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum TicketStatus {
+    Backlog
+    Todo
+    InProgress
+    Done
+    Canceled
+}
+
+pub struct Ticket {
+    pub number: TicketNumber
+    pub title: TicketTitle
+    pub description: TicketDescription
+    pub status: TicketStatus
+}
+
+@derive(Copy, Show)
+pub enum TicketTitleError {
+    Blank
+    TooLong
+}
+
+@derive(Copy, Show)
+pub enum TicketDescriptionError {
+    TooLong
+}
+
+@derive(Copy, Show)
+pub enum TicketNumberError {
+    Malformed
+}
+
+@derive(Copy, Show)
+pub enum TicketStatusError {
+    Unknown
+}
+
+@derive(Show)
+pub enum CreateTicketError {
+    UnknownTeam { key: TeamKey }
+    NumbersExhausted { key: TeamKey }
+}
+
+pub fn TicketTitle.parse(raw: str) -> TicketTitle fails { TicketTitleError } {
+    let text = raw.trim()
+    if text.is_empty() {
+        fail TicketTitleError.Blank
+    }
+    if code_points(text) > 200 {
+        fail TicketTitleError.TooLong
+    }
+    TicketTitle { text }
+}
+
+pub fn TicketTitle.as_str(title: TicketTitle) -> view str {
+    title.text
+}
+
+pub fn TicketDescription.parse(raw: str) -> TicketDescription fails { TicketDescriptionError } {
+    if code_points(raw) > 10000 {
+        fail TicketDescriptionError.TooLong
+    }
+    TicketDescription { text: raw.clone() }
+}
+
+pub fn TicketDescription.as_str(description: TicketDescription) -> view str {
+    description.text
+}
+
+pub fn TicketNumber.parse(raw: str) -> TicketNumber fails { TicketNumberError } {
+    let parts = raw.split("-")
+    if parts.len() != 2 {
+        fail TicketNumberError.Malformed
+    }
+    for i in 0..parts[1].len() {
+        if !std.text.is_ascii_digit(parts[1].byte(i)) {
+            fail TicketNumberError.Malformed
+        }
+    }
+    try {
+        let team = TeamKey.parse(parts[0])?
+        let seq = std.num.parse_u64(parts[1])?
+        if seq == 0 {
+            fail TicketNumberError.Malformed
+        }
+        TicketNumber { team, seq }
+    } catch {
+        TeamKeyError.NotTwoToFiveLetters => fail TicketNumberError.Malformed,
+        TicketNumberError.Malformed => fail TicketNumberError.Malformed,
+        std.Malformed { .. } => fail TicketNumberError.Malformed,
+        std.Overflow { .. } => fail TicketNumberError.Malformed,
+    }
+}
+
+pub fn TicketNumber.team(number: TicketNumber) -> TeamKey {
+    number.team.clone()
+}
+
+pub fn TicketNumber.seq(number: TicketNumber) -> u64 {
+    number.seq
+}
+
+pub fn TicketNumber.to_str(number: TicketNumber) -> str {
+    "${TeamKey.as_str(number.team)}-${number.seq}"
+}
+
+pub fn TicketStatus.parse(raw: str) -> TicketStatus fails { TicketStatusError } {
+    match raw {
+        "Backlog" => .Backlog,
+        "Todo" => .Todo,
+        "In Progress" => .InProgress,
+        "Done" => .Done,
+        "Canceled" => .Canceled,
+        _ => fail TicketStatusError.Unknown,
+    }
+}
+
+pub fn TicketStatus.to_str(status: TicketStatus) -> str {
+    match status {
+        .Backlog => "Backlog",
+        .Todo => "Todo",
+        .InProgress => "In Progress",
+        .Done => "Done",
+        .Canceled => "Canceled",
+    }
+}
+
+pub fn Ticket.create(
+    move team: TeamKey,
+    existing: [Team],
+    last_seq: u64,
+    move title: TicketTitle,
+    move description: TicketDescription,
+) -> Ticket fails { CreateTicketError } {
+    if !has_team(existing, team) {
+        fail CreateTicketError.UnknownTeam { key: team }
+    }
+    if last_seq == std.u64.MAX {
+        fail CreateTicketError.NumbersExhausted { key: team }
+    }
+    let number = TicketNumber { team, seq: last_seq + 1 }
+    Ticket { number, title, description, status: .Backlog }
+}
+
+priv fn has_team(teams: [Team], key: TeamKey) -> bool {
+    for team in teams {
+        if team.key == key {
+            return true
+        }
+    }
+    false
+}
+
+priv fn code_points(text: str) -> u64 {
+    let count: u64 = 0
+    for _ in text.chars() {
+        count += 1
+    }
+    count
+}
