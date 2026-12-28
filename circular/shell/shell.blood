@@ -1,0 +1,72 @@
+namespace circular.shell
+
+@derive(Copy, Show)
+pub enum StorageError {
+    Failed
+    TooLarge
+    Unreadable
+}
+
+pub service Db {
+    fn run(statement: str, params: [str]) -> Vec<Vec<str>> fails { StorageError };
+}
+
+pub fn respond(request: [u8]) -> Vec<u8> needs { Db } {
+    try { serve(request)? } catch {
+        mcp.Error { .. } => std.bytes.of_str(SERVER_SETUP_FAILED_REPLY),
+    }
+}
+
+priv const SERVER_SETUP_FAILED_REPLY: str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"server setup failed"}}"#
+
+priv fn serve(request: [u8]) -> Vec<u8> needs { Db } fails { mcp.Error } {
+    let session = new_session()?
+    if !opens_session(request) {
+        resume_handshake(mut session)
+    }
+    if session.feed(request) is .Some(event) {
+        match move event {
+            .CallTool(call) => {
+                let _ = session.reply_tool(call.id, run_tool(call))
+            }
+            _ => (),
+        }
+    }
+    let reply: Vec<u8> = []
+    for outbound in session.take_outbound() {
+        reply = outbound.bytes.view_of().to_vec()
+    }
+    reply
+}
+
+priv fn new_session() -> mcp.Session fails { mcp.Error } {
+    let create_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"key":{"type":"string","description":"2 to 5 ASCII letters"},"name":{"type":"string"}},"required":["key","name"]}"#,
+    )?
+    let catalog = mcp.Catalog.new(
+        mcp.Catalog.Spec {
+            tools: [
+                mcp.Tool.new("create_team", "Create a team.", move create_schema),
+                mcp.Tool.new("list_teams", "List all teams, ordered by key.", mcp.Schema.empty_object()),
+            ],
+        },
+    )?
+    mcp.Session.new(mcp.Session.Config.new("circular", "0.1.0"), move catalog)?
+}
+
+priv fn opens_session(request: [u8]) -> bool {
+    try {
+        let method = std.json.Cursor.new(request).field("method")?.as_str()?
+        method == "initialize" || method == "server/discover"
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+priv fn resume_handshake(mut session: mcp.Session) {
+    let _ = session.feed(
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"circular","version":"0"}}}"#,
+    )
+    let _ = session.feed(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+    let _ = session.take_outbound()
+}

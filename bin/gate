@@ -60,15 +60,17 @@ tests_unchanged() {
 }
 
 build_entries() {
-  local entries entry
-  entries=$(for project in ${projects[@]+"${projects[@]}"}; do
-    [ -f "$project/shell/package.blood" ] &&
-      perl -ne 'print "$1\n" if /^\s*entry:\s*"([^"]+)"/' "$project/shell/package.blood"
-  done)
-  [ -n "$entries" ] || { echo "no entry in any <name>/shell/package.blood"; return 1; }
-  for entry in $entries; do
-    blood build "$entry" -o "$logs/$entry.bin" || return 1
+  local project entry target found=""
+  for project in ${projects[@]+"${projects[@]}"}; do
+    [ -f "$project/shell/package.blood" ] || continue
+    target=()
+    [ -f "$project/wrangler.jsonc" ] && target=(--target wasm32-unknown-unknown --emit cdylib)
+    for entry in $(perl -ne 'print "$1\n" if /^\s*entry:\s*"([^"]+)"/' "$project/shell/package.blood"); do
+      found=1
+      blood build "$entry" ${target[@]+"${target[@]}"} -o "$logs/$entry.bin" || return 1
+    done
   done
+  [ -n "$found" ] || { echo "no entry in any <name>/shell/package.blood"; return 1; }
 }
 
 manifest() { perl -0pe 's{^\s*//.*$}{}mg' "$1"; }

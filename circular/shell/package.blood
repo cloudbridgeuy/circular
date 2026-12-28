@@ -1,0 +1,16 @@
+Package {
+    name: "circular.shell"
+    entry: "circular.shell.wasm.handle"
+    caps: []
+    test_caps: [.Clock, .Fs, .Stdio]
+    deps: [
+        Dep { name: "circular.core", caps: [] }
+        Dep { name: "mcp", source: .Blood, caps: [] }
+        Dep { name: "jsonrpc", source: .Blood, caps: [] }
+    ]
+    test_deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

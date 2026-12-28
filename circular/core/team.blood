@@ -1,0 +1,68 @@
+namespace circular.core
+
+@derive(Eq, Show)
+pub struct TeamKey {
+    priv letters: str
+}
+
+@derive(Eq, Show)
+pub struct TeamName {
+    priv text: str
+}
+
+pub struct Team {
+    pub key: TeamKey
+    pub name: TeamName
+}
+
+@derive(Copy, Show)
+pub enum TeamKeyError {
+    NotTwoToFiveLetters
+}
+
+@derive(Copy, Show)
+pub enum TeamNameError {
+    Blank
+}
+
+@derive(Show)
+pub enum CreateTeamError {
+    KeyInUse { key: TeamKey }
+}
+
+pub fn TeamKey.parse(raw: str) -> TeamKey fails { TeamKeyError } {
+    if raw.len() < 2 || raw.len() > 5 {
+        fail TeamKeyError.NotTwoToFiveLetters
+    }
+    for i in 0..raw.len() {
+        if !std.text.is_ascii_alpha(raw.byte(i)) {
+            fail TeamKeyError.NotTwoToFiveLetters
+        }
+    }
+    TeamKey { letters: std.text.ascii_upper_str(raw) }
+}
+
+pub fn TeamKey.as_str(key: TeamKey) -> view str {
+    key.letters
+}
+
+pub fn TeamName.parse(raw: str) -> TeamName fails { TeamNameError } {
+    let text = raw.trim()
+    if text.is_empty() {
+        fail TeamNameError.Blank
+    }
+    TeamName { text }
+}
+
+pub fn TeamName.as_str(name: TeamName) -> view str {
+    name.text
+}
+
+pub fn Team.create(move key: TeamKey, move name: TeamName, existing: [Team]) -> Team fails { CreateTeamError } {
+    for team in existing {
+        if team.key == key {
+            fail CreateTeamError.KeyInUse { key }
+        }
+    }
+    Team { key, name }
+}

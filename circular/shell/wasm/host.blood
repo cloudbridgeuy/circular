@@ -1,0 +1,36 @@
+namespace circular.shell.wasm
+
+priv const TOO_LARGE_REPLY: str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"reply is too large"}}"#
+priv const ROWS_CAPACITY: u64 = 65536
+
+priv extern service Sql {
+    fn exec(statement: [u8], params: [u8], mut rows: [u8]) -> i64 = "sql_exec"
+}
+
+priv layer Db.Durable: circular.shell.Db needs { Sql } {
+    fn run(statement: str, params: [str]) -> Vec<Vec<str>> fails { circular.shell.StorageError } {
+        let rows: Vec<u8> = Vec.filled(ROWS_CAPACITY, 0)
+        let written = Sql.exec(statement, std.json.encode(params.to_vec()), mut rows)
+        if written == -2 {
+            fail circular.shell.StorageError.TooLarge
+        }
+        if written < 0 {
+            fail circular.shell.StorageError.Failed
+        }
+        try { std.json.decode_bytes<Vec<Vec<str>>>(rows.slice(0, written.to_u64()))? } catch {
+            std.json.Bad { .. } => fail circular.shell.StorageError.Unreadable,
+        }
+    }
+}
+
+@export("handle")
+pub fn handle(request: [u8], mut reply: [u8]) -> u32 needs { Sql } {
+    provide { Db.Durable } {
+        let answer = circular.shell.respond(request)
+        let bytes = if answer.len() > reply.len() { std.bytes.of_str(TOO_LARGE_REPLY) } else { answer }
+        for i in 0..bytes.len() {
+            reply[i] = bytes[i]
+        }
+        bytes.len().to_u32()
+    }
+}

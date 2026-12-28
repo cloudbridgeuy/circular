@@ -1,0 +1,84 @@
+namespace circular.shell
+
+priv struct Cells {
+    values: Vec<str>
+}
+
+impl sql.Row for Cells {
+    fn columns() -> Vec<str> {
+        []
+    }
+
+    fn from_indexed(r: sql.Record, map: [u32]) -> Cells fails { sql.Error } {
+        Cells { values: [if sql.Val.as_str(value) is .Some(text) { text.to_owned() } else { "" } for value in r.vals] }
+    }
+}
+
+priv layer Db.Memory: Db needs { sql.Db } {
+    fn run(statement: str, params: [str]) -> Vec<Vec<str>> fails { StorageError } {
+        try {
+            let values = [sql.text(param) for param in params]
+            let rows = sql.query_as<Cells>(statement, values)?
+            [row.values.clone() for row in rows]
+        } catch {
+            _ => fail StorageError.Failed,
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct ListedTeam {
+    key: str
+    name: str
+}
+
+priv fn call(tool: str, arguments: str) -> str needs { Db } {
+    let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$arguments}}"
+    respond(std.bytes.of_str(request)).to_str() ?? ""
+}
+
+priv fn refused(reply: str) -> bool fails { std.json.Bad } {
+    std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.bool_or("isError", false)?
+}
+
+priv fn listed_teams() -> Vec<ListedTeam> needs { Db } fails { std.json.Bad } {
+    let reply = std.bytes.of_str(call("list_teams", "{}"))
+    let teams = std.json.Cursor.new(reply).field("result")?.field("structuredContent")?.field("teams")?
+    teams.decode<Vec<ListedTeam>>()?
+}
+
+test "a created team appears in the team list" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        let created = call("create_team", r#"{"key":"BLD","name":"Builders"}"#)
+        assert !refused(created)?
+        assert std.json.encode(listed_teams()?) == r#"[{"key":"BLD","name":"Builders"}]"#
+    }
+}
+
+test "a key is 2 to 5 letters stored in uppercase and any other key is refused" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert !refused(call("create_team", r#"{"key":"ab","name":"Shortest"}"#))?
+        assert !refused(call("create_team", r#"{"key":"VwXyZ","name":"Longest"}"#))?
+        for arguments in [
+            r#"{"key":"","name":"Empty"}"#,
+            r#"{"key":"A","name":"One letter"}"#,
+            r#"{"key":"ABCDEF","name":"Six letters"}"#,
+            r#"{"key":"AB1","name":"Digit"}"#,
+            r#"{"key":"A B","name":"Space"}"#,
+            r#"{"key":"ÑA","name":"Not ASCII"}"#,
+        ] {
+            assert refused(call("create_team", arguments))?
+        }
+        assert std.json.encode(listed_teams()?) == r#"[{"key":"AB","name":"Shortest"},{"key":"VWXYZ","name":"Longest"}]"#
+    }
+}
+
+test "a key already in use is refused with a clear error and nothing is saved" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert !refused(call("create_team", r#"{"key":"BLD","name":"Builders"}"#))?
+        let second = call("create_team", r#"{"key":"bld","name":"Impostors"}"#)
+        assert refused(second)?
+        assert second.contains("team key BLD is already in use")
+        assert std.json.encode(listed_teams()?) == r#"[{"key":"BLD","name":"Builders"}]"#
+    }
+}

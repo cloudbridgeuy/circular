@@ -1,0 +1,8 @@
+{
+  "name": "circular",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-09-01",
+  "durable_objects": { "bindings": [{ "name": "CIRCULAR", "class_name": "Circular" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Circular"] }],
+  "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }]
+}
