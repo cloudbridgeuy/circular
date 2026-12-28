@@ -1,4 +1,7 @@
-.ralph/
+.ralph/*
+!.ralph/AGENTS.md
+!.ralph/config.toml
+!.ralph/main-thread.md
 .worktrees/
 .blood/
 .DS_Store

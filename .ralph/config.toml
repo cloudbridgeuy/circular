@@ -1,0 +1,3 @@
+# A store list replaces the global list, which is why model-routing.md is repeated here.
+[chat]
+append_prompt_files = ["/Users/guzmanmonne/Library/Application Support/ralph/model-routing.md", "AGENTS.md", "main-thread.md"]

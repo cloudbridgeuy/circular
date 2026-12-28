@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+cd "$(dirname "$0")/.." || exit 2
+export PATH="$HOME/.blood/bin:$PATH"
+
+since=""
+case "$#:${1:-}" in
+  0:) ;;
+  2:--since) since=$2 ;;
+  *) echo "usage: bin/gate [--since <red-commit>]" >&2; exit 2 ;;
+esac
+
+logs=$(mktemp -d) || exit 2
+trap 'rm -rf "$logs"' EXIT
+failed=0
+
+projects=()
+for dir in */; do
+  dir=${dir%/}
+  if [ -f "$dir/AGENTS.md" ] || [ -n "$(find "$dir" -name package.blood)" ]; then
+    projects+=("$dir")
+  fi
+done
+
+strays=$(find . -path './.*' -prune -o -name '*.blood' -print |
+  sed 's|^\./||' | grep -v -e '^workspace\.blood$' -e '^[^/]*/core/' -e '^[^/]*/shell/')
+
+now() { perl -MTime::HiRes=time -e 'printf "%.2f", time'; }
+
+run() {
+  local name=$1 start rc=0
+  shift
+  start=$(now)
+  "$@" >"$logs/$name.log" 2>&1 || rc=$?
+  echo "$rc $(echo "$(now) - $start" | bc)" >"$logs/$name.result"
+}
+
+report() {
+  local name=$1 rc=1 seconds=0
+  read -r rc seconds <"$logs/$name.result"
+  if [ "$rc" = 0 ]; then
+    printf '%-16s PASS %6.2fs\n' "$name" "$seconds"
+  else
+    printf '%-16s FAIL %6.2fs (exit %s)\n' "$name" "$seconds" "$rc"
+    sed 's/^/    /' "$logs/$name.log"
+    failed=1
+  fi
+}
+
+tests_unchanged() {
+  git rev-parse --verify --quiet "$since^{commit}" >/dev/null || { echo "unknown commit: $since"; return 1; }
+  git merge-base --is-ancestor "$since" HEAD || { echo "$since is not an ancestor of HEAD"; return 1; }
+  local changed
+  changed=$(git diff --no-renames --name-only --diff-filter=a "$since" -- ':(glob)**/*_tests.blood') || return 1
+  [ -z "$changed" ] && return 0
+  echo "existing test files changed since $since:"
+  echo "$changed"
+  return 1
+}
+
+build_entries() {
+  local entries entry
+  entries=$(for project in ${projects[@]+"${projects[@]}"}; do
+    [ -f "$project/shell/package.blood" ] &&
+      perl -ne 'print "$1\n" if /^\s*entry:\s*"([^"]+)"/' "$project/shell/package.blood"
+  done)
+  [ -n "$entries" ] || { echo "no entry in any <name>/shell/package.blood"; return 1; }
+  for entry in $entries; do
+    blood build "$entry" -o "$logs/$entry.bin" || return 1
+  done
+}
+
+manifest() { perl -0pe 's{^\s*//.*$}{}mg' "$1"; }
+
+top_level() { manifest "$1" | perl -0pe '1 while s/(\{[^{}]*)\{[^{}]*\}/$1/'; }
+
+layout_violations() {
+  local project layer
+
+  for project in ${projects[@]+"${projects[@]}"}; do
+    for layer in core shell; do
+      [ -f "$project/$layer/package.blood" ] || echo "$project/$layer: no package.blood"
+    done
+    if [ ! -f "$project/AGENTS.md" ]; then
+      echo "$project: no AGENTS.md"
+    elif ! grep -qF '../.ralph/AGENTS.md' "$project/AGENTS.md"; then
+      echo "$project/AGENTS.md: does not reference ../.ralph/AGENTS.md"
+    fi
+  done
+  [ -z "$strays" ] || sed 's/$/: outside <name>\/core and <name>\/shell/' <<<"$strays"
+}
+
+purity_violations() {
+  local project file items shells dep cores=() shell_manifests=()
+
+  [ ${#projects[@]} -gt 0 ] || return 0
+  for project in "${projects[@]}"; do
+    [ -d "$project/core" ] && cores+=("$project/core")
+    [ -f "$project/shell/package.blood" ] && shell_manifests+=("$project/shell/package.blood")
+  done
+
+  shells=$(for file in ${shell_manifests[@]+"${shell_manifests[@]}"}; do
+    top_level "$file" | perl -ne 'print "$1\n" if /\bname:\s*"([^"]+)"/'
+  done)
+
+  for file in $(find ${cores[@]+"${cores[@]}"} /dev/null -name package.blood); do
+    top_level "$file" | grep -Eq 'caps:[[:space:]]*\[[[:space:]]*\]' || echo "$file: core must declare caps: []"
+    for dep in $(manifest "$file" | perl -ne 'print "$1\n" while /\bname:\s*"([^"]+)"/g'); do
+      grep -qxF "$dep" <<<"$shells" && echo "$file: core depends on shell $dep"
+    done
+    manifest "$file" | grep -Eq 'path:[[:space:]]*"[^"]*shell' && echo "$file: core depends on a shell path"
+  done
+
+  for file in $(find ${cores[@]+"${cores[@]}"} /dev/null -name '*.blood' ! -name '*_tests.blood' ! -name package.blood); do
+    perl -0ne '
+      s{^\s*//.*$}{}mg;
+      while (/\@derive\s*\(([^)]*)\)/g) {
+        for my $derive (grep { length } map { s/^\s+|\s+$//gr } split /,/, $1) {
+          print "$ARGV: core derives $derive\n" unless $derive =~ /^(std\.)?(Copy|Eq|Ord|Hash|Show|Default|Draw)$/;
+        }
+      }
+      print "$ARGV: core uses std.$1\n" while /\bstd\.(json|sql|http)\./g;
+    ' "$file"
+  done
+
+  items=$(blood --json map --all --limit 1000000 "${projects[@]}") || { echo "blood map failed:"; jq -r '.diagnostics[]?' <<<"$items" 2>/dev/null || echo "$items"; return; }
+  jq -r '
+    if type != "array" or length == 0 then "blood map returned no items" else
+      .[]
+      | (.file | endswith("_tests.blood")) as $test_file
+      | (.file | test("^[^/]+/core/")) as $core
+      | if .kind == "test" and ($test_file | not) then "\(.file): inline test \(.name)"
+        elif $core and ($test_file | not) and (.sig | test("\\bneeds\\s*\\{")) then "\(.file): \(.name) declares needs"
+        elif $core and .kind == "impl" and (.sig | split(" for ")[0] | test("json|sql|http|proto|cbor|msgpack|yaml|toml|csv|xml|bind\\.pack|abi\\.|cli\\."; "i")) then "\(.file): core has wire impl \(.sig)"
+        else empty end
+    end
+  ' <<<"$items" || echo "could not read blood map output"
+}
+
+clean() {
+  local violations
+  violations=$("$1" 2>&1)
+  [ -z "$violations" ] && return 0
+  echo "$violations"
+  return 1
+}
+
+started=$(now)
+
+[ -n "$since" ] && { run tests-unchanged tests_unchanged; report tests-unchanged; }
+
+if [ ${#projects[@]} -eq 0 ] && [ -z "$strays" ]; then
+  echo "no projects yet"
+  exit "$failed"
+fi
+
+run check blood check
+report check
+
+run lint blood lint &
+run test blood test &
+run build build_entries &
+run layout clean layout_violations &
+run purity clean purity_violations &
+wait
+
+for step in lint test build layout purity; do report "$step"; done
+
+printf '%-16s %s %6.2fs\n' total "$([ "$failed" = 0 ] && echo PASS || echo FAIL)" "$(echo "$(now) - $started" | bc)"
+exit "$failed"
