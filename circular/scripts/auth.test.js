@@ -1,0 +1,119 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { webcrypto } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import worker from '../src/adapter.js';
+
+const crypto = webcrypto;
+const algorithm = {
+  name: 'RSASSA-PKCS1-v1_5',
+  modulusLength: 2048,
+  publicExponent: new Uint8Array([1, 0, 1]),
+  hash: 'SHA-256',
+};
+const keys = await crypto.subtle.generateKey(algorithm, true, ['sign', 'verify']);
+const other = await crypto.subtle.generateKey(algorithm, true, ['sign', 'verify']);
+const jwk = { ...await crypto.subtle.exportKey('jwk', keys.publicKey), kid: 'key', alg: 'RS256', use: 'sig' };
+const team = 'example.cloudflareaccess.com';
+const audience = 'circular-audience';
+const config = { ACCESS_TEAM_DOMAIN: team, ACCESS_AUD: audience };
+const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+async function token(claims = {}, key = keys.privateKey) {
+  const payload = { iss: `https://${team}`, aud: [audience], exp: Math.floor(Date.now() / 1000) + 300, ...claims };
+  const data = `${encode({ alg: 'RS256', kid: 'key', typ: 'JWT' })}.${encode(payload)}`;
+  const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(data));
+  return `${data}.${Buffer.from(signature).toString('base64url')}`;
+}
+async function check(context, cases) {
+  const failures = [];
+  let certs = 0;
+  context.mock.method(globalThis, 'fetch', async input => {
+    const url = input instanceof Request ? input.url : String(input);
+    assert.equal(url, `https://${team}/cdn-cgi/access/certs`);
+    certs++;
+    return Response.json({ keys: [jwk] });
+  });
+  for (const c of cases) {
+    let touches = 0;
+    let forwards = 0;
+    const response = new Response('forwarded', { status: 201 });
+    const stub = {
+      fetch() {
+        forwards++;
+        return response;
+      },
+    };
+    const namespace = {
+      idFromName() {
+        touches++;
+        return 'id';
+      },
+      get() {
+        touches++;
+        return stub;
+      },
+    };
+    const env = { ...c.env, CIRCULAR: namespace };
+    const request = new Request(c.url ?? 'https://service.example/mcp', {
+      method: c.method ?? 'POST',
+      headers: c.jwt === undefined ? {} : { 'cf-access-jwt-assertion': c.jwt },
+    });
+    const result = await worker.fetch(request, env);
+    const passed = c.allow
+      ? result === response && forwards === 1 && touches === 2
+      : [401, 403].includes(result.status) && touches === 0 && forwards === 0;
+    if (!passed) {
+      const expected = c.allow ? 'DO response, 2 DO accesses, 1 forward' : '401/403, no DO access';
+      failures.push(`${c.name}: status=${result.status}, DO accesses=${touches}, forwards=${forwards}; expected ${expected}`);
+    }
+  }
+  return { failures, certs };
+}
+
+test('AC3: valid assertion fetches certificates and forwards', async context => {
+  const result = await check(context, [{ name: 'valid array audience', env: config, jwt: await token(), allow: true }]);
+  if (!result.certs) result.failures.push('certificate endpoint was not requested');
+  assert.deepEqual(result.failures, []);
+});
+
+test('AC1: missing access configuration denies before routing', async context => {
+  const jwt = await token();
+  const cases = [
+    { name: 'both absent', env: {}, jwt },
+    { name: 'both empty', env: { ACCESS_TEAM_DOMAIN: '', ACCESS_AUD: '' }, jwt },
+    { name: 'team absent', env: { ACCESS_AUD: audience }, jwt },
+    { name: 'team empty', env: { ...config, ACCESS_TEAM_DOMAIN: '' }, jwt },
+    { name: 'team empty on other path', env: { ...config, ACCESS_TEAM_DOMAIN: '' }, jwt, url: 'https://service.example/other' },
+    { name: 'audience absent', env: { ACCESS_TEAM_DOMAIN: team }, jwt, method: 'GET' },
+    { name: 'audience empty', env: { ...config, ACCESS_AUD: '' }, jwt },
+  ];
+  assert.deepEqual((await check(context, cases)).failures, []);
+});
+
+test('AC2: invalid assertions deny before Durable Object lookup', async context => {
+  const cases = [
+    { name: 'missing' },
+    { name: 'malformed', jwt: 'not-a-jwt' },
+    { name: 'wrong audience', jwt: await token({ aud: ['wrong'] }) },
+    { name: 'wrong issuer', jwt: await token({ iss: 'https://wrong.example' }) },
+    { name: 'expired', jwt: await token({ exp: 1 }) },
+    { name: 'missing expiry', jwt: await token({ exp: undefined }) },
+    { name: 'bad signature', jwt: await token({}, other.privateKey) },
+  ].map(c => ({ ...c, env: config }));
+  assert.deepEqual((await check(context, cases)).failures, []);
+});
+
+test('AC4: bypass is restricted to explicitly flagged loopback', async context => {
+  const cases = [
+    { name: 'localhost', url: 'http://localhost/mcp', env: { LOCAL_ACCESS_BYPASS: '1' }, allow: true },
+    { name: 'IPv4 loopback', url: 'http://127.0.0.1/mcp', env: { LOCAL_ACCESS_BYPASS: '1' }, allow: true },
+    { name: 'no flag', url: 'http://localhost/mcp', env: {} },
+    { name: 'false flag', url: 'http://127.0.0.1/mcp', env: { LOCAL_ACCESS_BYPASS: '0' } },
+    { name: 'remote', url: 'https://service.example/mcp', env: { LOCAL_ACCESS_BYPASS: '1' } },
+    { name: 'lookalike', url: 'https://localhost.example/mcp', env: { LOCAL_ACCESS_BYPASS: '1' } },
+  ];
+  const result = await check(context, cases);
+  const wrangler = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  if ('LOCAL_ACCESS_BYPASS' in (wrangler.vars ?? {})) result.failures.push('deployment config contains bypass');
+  assert.deepEqual(result.failures, []);
+});

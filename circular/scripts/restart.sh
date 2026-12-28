@@ -34,7 +34,7 @@ listening() {
 start() {
   listening && fail "port $port is already in use; set PORT"
   set -m
-  node_modules/.bin/wrangler dev --local --port "$port" --persist-to "$work/state" >"$work/server.log" 2>&1 &
+  node_modules/.bin/wrangler dev --local --var LOCAL_ACCESS_BYPASS:1 --port "$port" --persist-to "$work/state" >"$work/server.log" 2>&1 &
   server=$!
   set +m
   for _ in $(seq 150); do

@@ -13,8 +13,10 @@ server running in one Cloudflare Durable Object with SQLite.
 
 ## JavaScript
 
-JavaScript is an approved exception to the Blood-only rule, for the adapter in `src/` only: WASM
-loading, string passing, HTTP in and out, and the SQL call. It holds no business logic.
+JavaScript is an approved exception to the Blood-only rule for the adapter in `src/`: WASM
+loading, string passing, HTTP in and out, the SQL call, and verifying Cloudflare Access login.
+JavaScript integration tests in `scripts/` may exercise that adapter. JavaScript holds no business
+logic.
 
 - Discard the WASM instance after a trap.
 - `transactionSync` rolls back on a trap, not on a typed error. Make every decision before
@@ -30,4 +32,7 @@ Run these from `circular/`, with `blood` on `PATH`. Local only: never log in or 
 | Install | `npm ci` |
 | Build the WASM | `npm run build` |
 | Serve on localhost | `npm run dev` |
+| Access tests | `npm run test:auth` |
 | Restart check | `npm run test:restart` |
+
+Cloudflare Access requires `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` configured for deployed requests. The restart check sets `LOCAL_ACCESS_BYPASS=1` for loopback requests only; do not configure this variable in Wrangler deployment settings.

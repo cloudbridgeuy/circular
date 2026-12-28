@@ -39,11 +39,4 @@ function requestId(body) {
   }
 }
 
-export default {
-  fetch(request, env) {
-    if (new URL(request.url).pathname !== "/mcp") return new Response(null, { status: 404 });
-    const origin = request.headers.get("origin");
-    if (origin && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return new Response(null, { status: 403 });
-    return env.CIRCULAR.get(env.CIRCULAR.idFromName("default")).fetch(request);
-  },
-};
+export { default } from "./adapter.js";
