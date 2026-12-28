@@ -31,8 +31,8 @@ async function verifyAccess(request, env) {
     const now = Date.now() / 1000;
     if (!Number.isFinite(claims.exp) || claims.exp <= now) return false;
     if (claims.nbf !== undefined && (!Number.isFinite(claims.nbf) || claims.nbf > now)) return false;
-    const response = await fetch(`https://${team}/cdn-cgi/access/certs`, { redirect: "error" });
-    if (!response.ok) return false;
+    const response = await fetch(`https://${team}/cdn-cgi/access/certs`, { redirect: "manual" });
+    if (response.status !== 200) return false;
     const jwks = await response.json();
     if (!jwks || !Array.isArray(jwks.keys)) return false;
     const key = jwks.keys.find(key =>

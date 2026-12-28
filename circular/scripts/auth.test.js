@@ -76,6 +76,31 @@ test('AC3: valid assertion fetches certificates and forwards', async context => 
   assert.deepEqual(result.failures, []);
 });
 
+test('redirected certificates are refused with Workers-compatible fetch options', async context => {
+  const calls = [];
+  let touches = 0;
+  context.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push([url, init]);
+    if (init?.redirect === 'error') throw new TypeError('unsupported redirect mode');
+    return new Response(JSON.stringify({ keys: [jwk] }), {
+      status: 302,
+      headers: { Location: 'https://other.example/certs' },
+    });
+  });
+  const namespace = {
+    idFromName() { touches++; },
+    get() { touches++; },
+  };
+  const request = new Request('https://service.example/mcp', {
+    method: 'POST',
+    headers: { 'cf-access-jwt-assertion': await token() },
+  });
+  const result = await worker.fetch(request, { ...config, CIRCULAR: namespace });
+  assert.deepEqual(calls, [[`https://${team}/cdn-cgi/access/certs`, { redirect: 'manual' }]]);
+  assert.equal(result.status, 403);
+  assert.equal(touches, 0);
+});
+
 test('AC1: missing access configuration denies before routing', async context => {
   const jwt = await token();
   const cases = [
