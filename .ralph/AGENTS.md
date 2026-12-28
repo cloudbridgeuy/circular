@@ -52,6 +52,8 @@ there belongs to the chat program: never write to it.
 
 `workspace.blood` needs no change.
 
+A WASM shell has a `wrangler.jsonc` in its project folder, and `bin/gate` builds its entry for `wasm32-unknown-unknown`. Its `extern service`, `@export`s and linker flags go in a child package `<name>/shell/wasm` (`<name>.shell.wasm`), and the shell's `entry` names an export there.
+
 ## Architecture
 
 1. **Functional core, imperative shell.** `core` is a pure library: algebraic data types and pure
