@@ -27,7 +27,7 @@ priv fn serve(request: [u8]) -> Vec<u8> needs { Db } fails { mcp.Error } {
     if session.feed(request) is .Some(event) {
         match move event {
             .CallTool(call) => {
-                let result = if call.name == "create_ticket" || call.name == "get_ticket" || call.name == "update_ticket" {
+                let result = if call.name == "create_ticket" || call.name == "get_ticket" || call.name == "update_ticket" || call.name == "list_tickets" {
                     run_ticket_tool(call)
                 } else {
                     run_tool(call)
@@ -60,6 +60,9 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
     let update_ticket_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"number":{"type":"string","description":"a ticket number such as BLD-1"},"title":{"type":"string"},"description":{"type":"string"},"status":{"type":"string","enum":["Backlog","Todo","In Progress","Done","Canceled"]}},"required":["number"]}"#,
     )?
+    let list_tickets_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"team":{"type":"string","description":"only tickets of this team key"},"status":{"type":"string","enum":["Backlog","Todo","In Progress","Done","Canceled"]},"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
+    )?
     let catalog = mcp.Catalog.new(
         mcp.Catalog.Spec {
             tools: [
@@ -68,6 +71,7 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
                 mcp.Tool.new("create_ticket", "Create a ticket in a team.", move create_ticket_schema),
                 mcp.Tool.new("get_ticket", "Read a ticket by its number.", move get_ticket_schema),
                 mcp.Tool.new("update_ticket", "Change the title, description or status of a ticket.", move update_ticket_schema),
+                mcp.Tool.new("list_tickets", "List tickets ordered by team and number, at most 50 per call.", move list_tickets_schema),
             ],
         },
     )?

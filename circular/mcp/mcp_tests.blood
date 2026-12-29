@@ -367,3 +367,174 @@ test "changing a missing or malformed ticket number is refused and nothing is sa
         assert opened("BLD")? == "BLD-1"
     }
 }
+
+@derive(std.Json)
+priv struct ListedTicket {
+    number: str
+    team: str
+    title: str
+    status: str
+}
+
+priv struct TicketPage {
+    numbers: Vec<str>
+    rows: str
+    after: Option<str>
+}
+
+priv fn ticket_page(arguments: str) -> TicketPage needs { Db } fails { std.json.Bad } {
+    let reply = call("list_tickets", arguments)
+    assert !refused(reply)?
+    assert !reply.contains("description")
+    let content = std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?
+    let tickets = content.field("tickets")?.decode<Vec<ListedTicket>>()?
+    TicketPage {
+        numbers: [ticket.number.clone() for ticket in tickets],
+        rows: std.json.encode(tickets),
+        after: content.opt_str("after")?,
+    }
+}
+
+priv fn every_page(filter: str, most: u64) -> Vec<TicketPage> needs { Db } fails { std.json.Bad } {
+    let pages: Vec<TicketPage> = []
+    let arguments = "{$filter}"
+    let reached: u64 = 0
+    loop {
+        let current = ticket_page(arguments)?
+        reached += current.numbers.len()
+        assert reached <= most
+        let after = current.after.clone()
+        pages.push(move current)
+        let .Some(position) = after else { break }
+        let separator = if filter.is_empty() { "" } else { "," }
+        arguments = "{$filter$separator\"after\":\"$position\"}"
+    }
+    pages
+}
+
+priv fn numbered(team: str, first: u64, last: u64) -> Vec<str> {
+    ["$team-$sequence" for sequence in first..=last]
+}
+
+priv fn open_tickets(team: str, count: u64) needs { Db } fails { std.json.Bad } {
+    for _ in 0..count {
+        let _ = opened(team)?
+    }
+}
+
+test "tickets are listed unfiltered or filtered by team, status or both, and bad filters are refused" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert ticket_page("{}")?.rows == "[]"
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        assert created("QA", "Testers")?
+        open_tickets("BLD", 2)?
+        open_tickets("OPS", 2)?
+        assert !refused(change_ticket("BLD-2", r#""status":"In Progress""#))?
+        assert !refused(change_ticket("OPS-1", r#""status":"In Progress""#))?
+        let everything = ticket_page("{}")?
+        assert everything.rows == r#"[{"number":"BLD-1","team":"BLD","title":"Fix it","status":"Backlog"},{"number":"BLD-2","team":"BLD","title":"Fix it","status":"In Progress"},{"number":"OPS-1","team":"OPS","title":"Fix it","status":"In Progress"},{"number":"OPS-2","team":"OPS","title":"Fix it","status":"Backlog"}]"#
+        assert everything.after.is_none()
+        assert std.json.encode(ticket_page(r#"{"team":"bld"}"#)?.numbers) == r#"["BLD-1","BLD-2"]"#
+        assert std.json.encode(ticket_page(r#"{"status":"In Progress"}"#)?.numbers) == r#"["BLD-2","OPS-1"]"#
+        assert std.json.encode(ticket_page(r#"{"team":"OPS","status":"In Progress"}"#)?.numbers) == r#"["OPS-1"]"#
+        for arguments in [r#"{"team":"QA"}"#, r#"{"team":"ZZ"}"#, r#"{"status":"Done"}"#] {
+            let empty = ticket_page(arguments)?
+            assert empty.rows == "[]"
+            assert empty.after.is_none()
+        }
+        for arguments in [r#"{"team":""}"#, r#"{"team":"A1"}"#] {
+            let reply = call("list_tickets", arguments)
+            assert refused(reply)?
+            assert reply.contains("a team key is 2 to 5 letters")
+        }
+        for arguments in [r#"{"status":""}"#, r#"{"status":"Blocked"}"#] {
+            let reply = call("list_tickets", arguments)
+            assert refused(reply)?
+            assert reply.contains("a ticket status is Backlog, Todo, In Progress, Done or Canceled")
+        }
+        for arguments in [r#"{"after":""}"#, r#"{"after":"BLD"}"#, r#"{"after":"BLD-0"}"#, r#"{"after":5}"#] {
+            let reply = call("list_tickets", arguments)
+            assert refused(reply)?
+            assert reply.contains("after")
+        }
+    }
+}
+
+test "pages hold at most 50 tickets and reach every ticket even with large descriptions" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        let description = repeated("x", 10000)
+        for team in ["BLD", "OPS"] {
+            let count: u64 = if team == "BLD" { 51 } else { 50 }
+            for _ in 0..count {
+                let reply = call("create_ticket", "{\"team\":\"$team\",\"title\":\"Fix it\",\"description\":\"$description\"}")
+                assert !refused(reply)?
+            }
+        }
+        let pages = every_page("", 101)?
+        assert pages.len() == 3
+        assert pages[0].numbers.len() == 50
+        assert pages[1].numbers.len() == 50
+        let reached: Vec<str> = []
+        for current in pages {
+            for number in current.numbers {
+                reached.push(number.clone())
+            }
+        }
+        let expected = numbered("BLD", 1, 51)
+        for number in numbered("OPS", 1, 50) {
+            expected.push(number.clone())
+        }
+        assert std.json.encode(reached) == std.json.encode(expected)
+        let full = every_page(r#""team":"OPS""#, 50)?
+        assert full.len() == 1
+        assert std.json.encode(full[0].numbers.clone()) == std.json.encode(numbered("OPS", 1, 50))
+        let filtered = every_page(r#""team":"BLD","status":"Backlog""#, 51)?
+        assert filtered.len() == 2
+        assert std.json.encode(filtered[1].numbers.clone()) == r#"["BLD-51"]"#
+    }
+}
+
+test "tickets are ordered by team then number and paging survives inserts and edits between pages" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("OPS", "Operators")?
+        assert created("BLD", "Builders")?
+        open_tickets("OPS", 2)?
+        open_tickets("BLD", 60)?
+        let first = ticket_page("{}")?
+        assert std.json.encode(first.numbers) == std.json.encode(numbered("BLD", 1, 50))
+        assert first.after.is_some()
+        assert created("AA", "Early")?
+        open_tickets("AA", 1)?
+        open_tickets("BLD", 1)?
+        assert !refused(change_ticket("BLD-3", r#""title":"Changed","status":"Done""#))?
+        assert !refused(change_ticket("BLD-55", r#""title":"Changed","status":"Done""#))?
+        let second = ticket_page(after_arguments(first.after ?? ""))?
+        let expected = numbered("BLD", 51, 61)
+        expected.push("OPS-1")
+        expected.push("OPS-2")
+        assert std.json.encode(second.numbers) == std.json.encode(expected)
+        assert second.after.is_none()
+    }
+}
+
+test "a team's ticket is created, read, changed and found by listing its team and status" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        assert std.json.encode(listed_teams()?) == r#"[{"key":"BLD","name":"Builders"},{"key":"OPS","name":"Operators"}]"#
+        let number = ticket_number(call("create_ticket", roof_ticket()))?
+        open_tickets("BLD", 1)?
+        open_tickets("OPS", 1)?
+        assert shown_ticket(read_ticket(number))? == stored_as("Fix the roof", "It leaks.", "Backlog")
+        for target in [number.clone(), "OPS-1"] {
+            assert !refused(change_ticket(target, r#""status":"Done""#))?
+        }
+        assert shown_ticket(read_ticket(number))? == stored_as("Fix the roof", "It leaks.", "Done")
+        let done = ticket_page(r#"{"team":"BLD","status":"Done"}"#)?
+        assert done.rows == r#"[{"number":"BLD-1","team":"BLD","title":"Fix the roof","status":"Done"}]"#
+        assert done.after.is_none()
+    }
+}

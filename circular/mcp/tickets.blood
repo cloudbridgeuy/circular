@@ -29,6 +29,31 @@ priv struct TicketRecord {
     status: str
 }
 
+@derive(std.Json)
+priv struct TicketFilter {
+    team: Option<str>
+    status: Option<str>
+    after: Option<str>
+}
+
+@derive(std.Json)
+priv struct TicketSummary {
+    number: str
+    team: str
+    title: str
+    status: str
+}
+
+@derive(std.Json)
+priv struct TicketList {
+    tickets: Vec<TicketSummary>
+    @std.Json(omit_empty)
+    after: Option<str>
+}
+
+@derive(Copy, Show)
+priv struct InvalidTicketAfter {}
+
 @derive(Show)
 priv struct UnknownTicket {
     number: circular.lib.core.TicketNumber
@@ -39,6 +64,7 @@ priv fn run_ticket_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
         match call.name {
             "create_ticket" => create_ticket(call)?,
             "update_ticket" => update_ticket(call)?,
+            "list_tickets" => list_tickets(call)?,
             _ => get_ticket(call)?,
         }
     } catch {
@@ -51,10 +77,17 @@ priv fn run_ticket_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
         circular.lib.core.CreateTicketError.UnknownTeam { key } => refusal("team ${circular.lib.core.TeamKey.as_str(key)} does not exist"),
         circular.lib.core.CreateTicketError.NumbersExhausted { key } => refusal("team ${circular.lib.core.TeamKey.as_str(key)} has no ticket numbers left"),
         UnknownTicket { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} does not exist"),
+        InvalidTicketAfter { .. } => refusal("list_tickets: after must be the after value of a previous reply"),
         StorageError.Failed => refusal("storage failed"),
         StorageError.TooLarge => refusal("the stored data is too large to read"),
         StorageError.Unreadable => refusal("the stored data is unreadable"),
-        std.json.Bad { .. } => refusal("create_ticket needs a string team and a string title, get_ticket needs a string number, update_ticket needs a string number and string changes"),
+        std.json.Bad { .. } => refusal(
+            if call.name == "list_tickets" {
+                "list_tickets: team, status and after must be strings"
+            } else {
+                "create_ticket needs a string team and a string title, get_ticket needs a string number, update_ticket needs a string number and string changes"
+            },
+        ),
         mcp.Error { .. } => refusal("the result could not be encoded"),
     }
 }
@@ -85,8 +118,15 @@ priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
         [team_key, "$sequence"],
     )?
     let _ = Db.run(
-        "INSERT INTO tickets (number, title, description, status) VALUES (?, ?, ?, ?)",
-        [record.number.clone(), record.title.clone(), record.description.clone(), record.status.clone()],
+        "INSERT INTO tickets (number, team, seq, title, description, status) VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            record.number.clone(),
+            record.team.clone(),
+            "$sequence",
+            record.title.clone(),
+            record.description.clone(),
+            record.status.clone(),
+        ],
     )?
     mcp.Tool.Result.structured(record)?
 }
@@ -143,10 +183,85 @@ priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
     mcp.Tool.Result.structured(record)?
 }
 
+priv fn list_tickets(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TeamKeyError,
+    circular.lib.core.TicketStatusError,
+    InvalidTicketAfter,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<TicketFilter>()?
+    let team: str = if arguments.team is .Some(raw) {
+        circular.lib.core.TeamKey.as_str(circular.lib.core.TeamKey.parse(raw)?).to_owned()
+    } else {
+        ""
+    }
+    let status: str = if arguments.status is .Some(raw) {
+        circular.lib.core.TicketStatus.to_str(circular.lib.core.TicketStatus.parse(raw)?)
+    } else {
+        ""
+    }
+    let after: Option<circular.lib.core.TicketNumber> = if arguments.after is .Some(raw) {
+        .Some(ticket_position(raw)?)
+    } else {
+        .None
+    }
+    let after_team: str = ""
+    let after_sequence: u64 = 0
+    if after is .Some(number) {
+        after_team = circular.lib.core.TeamKey.as_str(circular.lib.core.TicketNumber.team(number)).to_owned()
+        after_sequence = circular.lib.core.TicketNumber.seq(number)
+    }
+    ensure_ticket_schema()?
+    let rows = Db.run(
+        "SELECT number, title, status FROM tickets WHERE (team > ? OR (team = ? AND seq > CAST(? AS INTEGER))) AND (? = '' OR team = ?) AND (? = '' OR status = ?) ORDER BY team ASC, seq ASC LIMIT ${PAGE_SIZE + 1}",
+        [after_team.clone(), after_team, "$after_sequence", team.clone(), team, status.clone(), status],
+    )?
+    let tickets: Vec<TicketSummary> = []
+    for row in rows {
+        tickets.push(stored_summary(row)?)
+    }
+    let next: Option<str> = .None
+    if tickets.len() > PAGE_SIZE {
+        tickets.truncate(PAGE_SIZE)
+        next = .Some(tickets[PAGE_SIZE - 1].number.clone())
+    }
+    mcp.Tool.Result.structured(TicketList { tickets, after: next })?
+}
+
+priv fn ticket_position(raw: str) -> circular.lib.core.TicketNumber fails { InvalidTicketAfter } {
+    try { circular.lib.core.TicketNumber.parse(raw)? } catch {
+        circular.lib.core.TicketNumberError.Malformed => fail InvalidTicketAfter {},
+    }
+}
+
+priv fn stored_summary(row: [str]) -> TicketSummary fails { StorageError } {
+    if row.len() != 3 {
+        fail StorageError.Unreadable
+    }
+    try {
+        let number = circular.lib.core.TicketNumber.parse(row[0])?
+        let title = circular.lib.core.TicketTitle.parse(row[1])?
+        let status = circular.lib.core.TicketStatus.parse(row[2])?
+        TicketSummary {
+            number: circular.lib.core.TicketNumber.to_str(number),
+            team: circular.lib.core.TeamKey.as_str(circular.lib.core.TicketNumber.team(number)).to_owned(),
+            title: circular.lib.core.TicketTitle.as_str(title).to_owned(),
+            status: circular.lib.core.TicketStatus.to_str(status),
+        }
+    } catch {
+        circular.lib.core.TicketNumberError.Malformed => fail StorageError.Unreadable,
+        circular.lib.core.TicketTitleError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.TicketTitleError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.TicketStatusError.Unknown => fail StorageError.Unreadable,
+    }
+}
+
 priv fn ensure_ticket_schema() needs { Db } fails { StorageError } {
     let _ = Db.run("CREATE TABLE IF NOT EXISTS team_sequences (team TEXT PRIMARY KEY, last TEXT NOT NULL)", [])?
     let _ = Db.run(
-        "CREATE TABLE IF NOT EXISTS tickets (number TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS tickets (number TEXT PRIMARY KEY, team TEXT NOT NULL, seq INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL)",
         [],
     )?
 }
