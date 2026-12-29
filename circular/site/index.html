@@ -5,22 +5,22 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Circular — Issue tracking for coding agents</title>
-<meta name="description" content="An MCP ticket system for coding agents, built in Blood on Cloudflare Workers.">
+<meta name="description" content="A self-hosted MCP ticket system for coding agents, built in Blood on Cloudflare Workers.">
 <link rel="stylesheet" href="style.css">
 <script src="script.js" defer></script>
 </head>
 <body>
 <header class="site-header">
 <div class="container header-inner">
-<a class="brand" href="/" aria-label="circular home">
+<a class="brand" href="index.html" aria-label="circular home">
 <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><path fill-rule="evenodd" d="M15 1a14 14 0 1 1 0 28 14 14 0 0 1 0-28Zm0 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>
 <span>circular</span>
 </a>
 <nav class="site-nav" aria-label="Main navigation">
 <a href="#how-it-works">How it works</a>
 <a href="#connect">Connect</a>
-<a href="#architecture">Architecture</a>
 <a href="docs/index.html">Documentation</a>
+<a href="https://github.com/cloudbridgeuy/circular">GitHub</a>
 </nav>
 <button class="theme-toggle" type="button" hidden aria-label="Switch to dark theme">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -34,10 +34,10 @@
 <div class="hero-copy">
 <p class="eyebrow">Blood WASM + Cloudflare Workers · v1.0.0</p>
 <h1>Issue tracking for coding agents<span class="accent">.</span></h1>
-<p class="hero-description">Circular gives coding agents 31 MCP tools to track work, resolve dependencies, and finish tickets in the right order.</p>
+<p class="hero-description">Circular is a self-hosted issue tracker with 31 MCP tools. Deploy it to your own Cloudflare account or build and run it locally from source. There’s no public Circular service.</p>
 <div class="actions">
-<a class="button" href="#connect">Connect an agent <svg class="arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 8h11M9 4l4 4-4 4"/></svg></a>
-<a class="button button-outline" href="docs/index.html">Read the docs <svg class="arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 8h11M9 4l4 4-4 4"/></svg></a>
+<a class="button" href="docs/index.html#install">Install on Cloudflare <svg class="arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 8h11M9 4l4 4-4 4"/></svg></a>
+<a class="button button-outline" href="docs/index.html#build">Build and run locally <svg class="arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 8h11M9 4l4 4-4 4"/></svg></a>
 </div>
 </div>
 <figure class="comparison"><figcaption><span class="technical">Agent view / completion_graph</span><span>Prerequisites first</span></figcaption>
@@ -103,35 +103,25 @@
 </section>
 <section class="section ruled" id="connect">
 <div class="container">
-<div class="section-heading"><div><p class="eyebrow">02 / Connect</p><h2>Connect with mcptools<span class="accent">.</span></h2></div><div><p>Add Circular as an OAuth upstream. Access is limited to the deployment owner’s account.</p><p><a class="text-link" href="https://mcptools.cloudbridge.uy/docs/gateway.html">mcptools gateway guide →</a><br><a class="text-link" href="docs/index.html">Circular documentation →</a></p></div></div>
+<div class="section-heading"><div><p class="eyebrow">02 / Connect</p><h2>Connect with mcptools<span class="accent">.</span></h2></div><div><p>First <a class="text-link" href="docs/index.html#install">install on Cloudflare</a>, then follow the OAuth steps below to connect your deployment. Access is limited to the deployment owner’s account. For local use, see <a class="text-link" href="docs/index.html#build">build and run locally</a>.</p><p><a class="text-link" href="https://mcptools.cloudbridge.uy/docs/gateway">mcptools gateway guide →</a><br><a class="text-link" href="docs/index.html">Circular documentation →</a></p></div></div>
 <div class="steps">
-<article><div><span class="number">01 / CONFIGURE</span><h3>Add the upstream</h3><p>Add this block to <code>~/.config/mcptools/config.toml</code>. Use <code>mcptools config path</code> to find the active config file.</p></div><div><div class="code-wrap"><div class="code-label">CONFIG.TOML <button class="copy" type="button" hidden aria-live="polite">Copy</button></div><pre tabindex="0"><code class="language-toml">[[gateway.upstreams]]
+<article><div><span class="number">01 / CONFIGURE</span><h3>Add the upstream</h3><p>Add this block to <code>~/.config/mcptools/config.toml</code>. Use <code>mcptools config path</code> to find the active config file. Replace <code>circular.example.com</code> with your own custom domain, keeping <code>/mcp</code>.</p></div><div><div class="code-wrap"><div class="code-label">CONFIG.TOML <button class="copy" type="button" hidden aria-live="polite">Copy</button></div><pre tabindex="0"><code class="language-toml">[[gateway.upstreams]]
 prefix = <span class="hl-string">"circular"</span>
-url = <span class="hl-string">"https://circular.cloudbridge.uy/mcp"</span>
+url = <span class="hl-string">"https://circular.example.com/mcp"</span>
 auth = <span class="hl-string">"oauth"</span></code></pre></div></div></article>
 <article><div><span class="number">02 / LOG IN</span><h3>Sign in</h3><p>Complete the Cloudflare Access login in your browser, then restart your MCP client.</p></div><div><div class="code-wrap"><div class="code-label">TERMINAL <button class="copy" type="button" hidden aria-live="polite">Copy</button></div><pre tabindex="0"><code class="language-shell">mcptools gateway login circular</code></pre></div></div></article>
 </div>
 </div>
 </section>
-<section class="section ruled" id="architecture">
-<div class="container">
-<div class="section-heading"><div><p class="eyebrow">03 / Architecture</p><h2>Pure rules. Durable state<span class="accent">.</span></h2></div><p>A functional core and an imperative shell. The rules are pure, and everything that touches the outside world stays at the edge.</p></div>
-<div class="steps">
-<article><div><span class="number">CORE</span><h3><code>lib/core</code></h3></div><p>Pure rules over algebraic data types: parsing domain values, cycle detection, completion order and Done protection. No capabilities, no I/O.</p></article>
-<article><div><span class="number">SHELL</span><h3><code>mcp</code></h3></div><p>The Blood shell for MCP, JSON and SQLite. It parses raw input into core types and saves nothing when it refuses a request.</p></article>
-<article><div><span class="number">ADAPTER</span><h3><code>src/</code></h3></div><p>A thin JavaScript layer for Workers. It loads the WASM, runs SQL in the Durable Object, moves attachment bytes to R2 and verifies the Cloudflare Access login.</p></article>
-</div>
-
-</div>
-</section>
 </main>
 <footer class="site-footer">
 <div class="container footer-inner">
-<a class="brand" href="/">
+<a class="brand" href="index.html">
 <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><path fill-rule="evenodd" d="M15 1a14 14 0 1 1 0 28 14 14 0 0 1 0-28Zm0 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>circular</a>
 <span>v1.0.0</span>
 <div>
 <a href="docs/index.html">Documentation</a>
+<a href="https://github.com/cloudbridgeuy/circular">GitHub</a>
 <a href="#connect">Connect</a>
 </div>
 </div>

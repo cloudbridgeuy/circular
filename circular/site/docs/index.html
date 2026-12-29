@@ -6,22 +6,22 @@
     <meta name="color-scheme" content="light dark">
     <title>Documentation — Circular</title>
     <meta name="description" content="Circular MCP tool reference and connection guide.">
-    <link rel="stylesheet" href="/style.css">
-    <link rel="stylesheet" href="/manual.css">
-    <script src="/script.js" defer></script>
+    <link rel="stylesheet" href="../style.css">
+    <link rel="stylesheet" href="../manual.css">
+    <script src="../script.js" defer></script>
   </head>
   <body>
     <header class="site-header">
       <div class="container header-inner">
-        <a class="brand" href="/" aria-label="circular home">
+        <a class="brand" href="../index.html" aria-label="circular home">
           <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><path fill-rule="evenodd" d="M15 1a14 14 0 1 1 0 28 14 14 0 0 1 0-28Zm0 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>
           <span>circular</span>
         </a>
         <nav class="site-nav" aria-label="Main navigation">
-          <a href="/#how-it-works">How it works</a>
-          <a href="/#connect">Connect</a>
-          <a href="/#architecture">Architecture</a>
-          <a href="/docs/index.html">Documentation</a>
+          <a href="../index.html#how-it-works">How it works</a>
+          <a href="../index.html#connect">Connect</a>
+          <a href="index.html">Documentation</a>
+          <a href="https://github.com/cloudbridgeuy/circular">GitHub</a>
         </nav>
         <button class="theme-toggle" type="button" hidden aria-label="Switch to dark theme">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"/></svg>
@@ -34,7 +34,9 @@
         <details open>
           <summary>On this page</summary>
           <nav aria-label="Documentation sections">
-            <a href="#connection">Connection</a>
+            <a href="#install">Self-host</a>
+            <a href="#connection">Connect and verify</a>
+            <a href="#build">Build locally</a>
             <a href="#teams">Teams</a>
             <a href="#tickets">Tickets</a>
             <a href="#projects">Projects</a>
@@ -49,32 +51,84 @@
       <div class="manual-content">
         <p class="eyebrow">Circular / Documentation · v1.0.0</p>
         <h1>Work with<br>Circular<span class="accent">.</span></h1>
-        <p class="manual-lead">A reference for connecting your agent and using all 31 tools to track work, documents, and dependencies.</p>
+        <p class="manual-lead">Circular is self-hosted. There is no public service. Deploy to your own Cloudflare account or build and run locally from source, then connect your agent and use all 31 tools.</p>
+        <section class="manual-section" id="install">
+          <p class="number">01 / SELF-HOST</p>
+          <h2>Deploy Circular<span class="accent">.</span></h2>
+          <h3>1. Prepare your environment</h3>
+          <p>You need Blood 0.0.25, pinned in <code>workspace.blood</code>, lld including <code>wasm-ld</code> for <code>wasm32-unknown-unknown</code>, and Node.js. You also need a Cloudflare account with Workers, SQLite Durable Objects, R2 and Zero Trust Access. The Free plan works within its limits.</p>
+          <p>Clone the <a class="manual-link" href="https://github.com/cloudbridgeuy/circular">Circular repository</a> and install dependencies. <code>npm ci</code> installs Wrangler. Run npm and Wrangler commands from the directory containing <code>package.json</code> and <code>wrangler.jsonc</code>.</p>
+          <div class="code-wrap"><div class="code-label">TERMINAL <button class="copy" type="button" hidden aria-live="polite">Copy</button></div><pre tabindex="0"><code>git clone https://github.com/cloudbridgeuy/circular
+cd circular
+npm ci
+npx wrangler login</code></pre></div>
+          <h3>2. Configure your custom domain</h3>
+          <p>Use a domain in an active Cloudflare zone. This guide uses <code>circular.example.com</code>. Replace it with your own domain everywhere below, including the Access application, MCP configuration and verification commands.</p>
+          <p>In <code>circular/wrangler.jsonc</code> (<code>wrangler.jsonc</code> in your current directory), replace only the <code>routes</code> property. Keep the rest of the configuration, including <code>workers_dev</code> and <code>preview_urls</code> set to <code>false</code>. Keep the values of <code>ACCESS_TEAM_DOMAIN</code>, <code>ACCESS_AUD</code> and <code>OWNER_EMAIL</code> in <code>vars</code> empty in git.</p>
+          <div class="code-wrap"><div class="code-label">WRANGLER.JSONC FRAGMENT <button class="copy" type="button" hidden aria-live="polite">Copy</button></div><pre tabindex="0"><code>"routes": [
+  { "pattern": "circular.example.com", "custom_domain": true }
+]</code></pre></div>
+          <h3>3. Create the attachment bucket</h3>
+          <div class="code-wrap"><div class="code-label">TERMINAL <button class="copy" type="button" hidden aria-live="polite">Copy</button></div><pre tabindex="0"><code>npx wrangler r2 bucket create circular-attachments</code></pre></div>
+          <h3>4. Configure Cloudflare Access</h3>
+          <p>In Cloudflare Zero Trust, open Access controls &gt; Applications and create a Self-Hosted application for <code>circular.example.com/mcp</code>. Add an Allow policy that includes only your owner email, shown as <code>&lt;your-email&gt;</code> below. Use that same address for <code>OWNER_EMAIL</code> and when signing in. Scoping Access to <code>/mcp</code> keeps <code>/</code> and <code>/docs/</code> public.</p>
+          <h3>5. Enable OAuth and collect your settings</h3>
+          <p>Edit the Access application, open Advanced settings and enable Managed OAuth. Follow <a class="manual-link" href="https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/">Cloudflare’s Managed OAuth guide</a>. Copy your team domain and the application’s 64-character AUD tag.</p>
+          <h3>6. Build and deploy</h3>
+          <p>Replace <code>&lt;team&gt;.cloudflareaccess.com</code> with your full team domain, <code>&lt;64-char-aud&gt;</code> with the application AUD tag, and <code>&lt;your-email&gt;</code> with the owner email allowed by your Access policy. Remove the angle brackets and retain the quotes. Build the WASM before deploying.</p>
+          <div class="code-wrap"><div class="code-label">TERMINAL <button class="copy" type="button" hidden aria-live="polite">Copy</button></div><pre tabindex="0"><code>npm run build
+npx wrangler deploy \
+  --var 'ACCESS_TEAM_DOMAIN:&lt;team&gt;.cloudflareaccess.com' \
+  --var 'ACCESS_AUD:&lt;64-char-aud&gt;' \
+  --var 'OWNER_EMAIL:&lt;your-email&gt;'</code></pre></div>
+        </section>
         <section class="manual-section" id="connection">
-          <p class="number">01 / GET STARTED</p>
+          <p class="number">02 / CONNECT AND VERIFY</p>
           <h2>Connect an agent<span class="accent">.</span></h2>
-          <p>Access is limited to the deployment owner’s account. Add Circular as an OAuth upstream in <code>~/.config/mcptools/config.toml</code>. Use <code>mcptools config path</code> to find the active file.</p>
+          <h3>1. Add your deployment</h3>
+          <p>Access is limited to the deployment owner’s account. Add Circular as an OAuth upstream in <code>~/.config/mcptools/config.toml</code>. Use <code>mcptools config path</code> to find the active file. Replace <code>circular.example.com</code> with your custom domain and keep <code>/mcp</code>.</p>
           <div class="code-wrap">
             <div class="code-label">CONFIG.TOML <button class="copy" type="button" hidden aria-live="polite">Copy</button></div>
             <pre tabindex="0">
 <code>[[gateway.upstreams]]
 prefix = "circular"
-url = "https://circular.cloudbridge.uy/mcp"
+url = "https://circular.example.com/mcp"
 auth = "oauth"</code>
 </pre>
           </div>
-          <p>Sign in through Cloudflare Access, then restart your MCP client.</p>
+          <h3>2. Sign in</h3>
+          <p>Run the login command and complete Cloudflare Access login in your browser using <code>&lt;your-email&gt;</code>, the owner email from your Access policy. Then restart your MCP client.</p>
           <div class="code-wrap">
             <div class="code-label">TERMINAL <button class="copy" type="button" hidden aria-live="polite">Copy</button></div>
             <pre tabindex="0">
 <code>mcptools gateway login circular</code>
 </pre>
           </div>
-          <p><a class="manual-link" href="https://mcptools.cloudbridge.uy/docs/gateway.html">Read the mcptools gateway guide →</a></p>
+          <p><a class="manual-link" href="https://mcptools.cloudbridge.uy/docs/gateway">Read the mcptools gateway guide →</a></p>
+          <h3>3. Verify your deployment</h3>
+          <p>Run these checks against your domain. The first two commands should print <code>200</code>. The unauthenticated POST should return <code>401</code> with a <code>WWW-Authenticate</code> Bearer challenge.</p>
+          <div class="code-wrap"><div class="code-label">TERMINAL <button class="copy" type="button" hidden aria-live="polite">Copy</button></div><pre tabindex="0"><code>curl -sS -o /dev/null -w '%{http_code}\n' https://circular.example.com/
+curl -sS -o /dev/null -w '%{http_code}\n' https://circular.example.com/docs/
+curl -i -X POST https://circular.example.com/mcp</code></pre></div>
+          <p>In your MCP client, call <code>circular_list_teams</code> over OAuth. A successful response, including an empty team list on a fresh deployment, confirms the authenticated connection works.</p>
           <p class="manual-note">HTTP request bodies are limited to 64 KiB, except <code>attach_file</code> calls, which may be up to 8 MiB. Attachment content is limited to 5 MiB decoded.</p>
         </section>
+        <section class="manual-section" id="build">
+          <p class="number">03 / LOCAL DEVELOPMENT</p>
+          <h2>Build and run locally<span class="accent">.</span></h2>
+          <p>To build Circular from source, you need Git, Blood 0.0.25, lld including <code>wasm-ld</code> for <code>wasm32-unknown-unknown</code>, and Node.js. <code>npm ci</code> installs Wrangler. Local development needs no Cloudflare account or login.</p>
+          <p>Clone the <a class="manual-link" href="https://github.com/cloudbridgeuy/circular">repository</a> from its parent directory, then enter <code>circular</code>. Run npm and Wrangler commands inside <code>circular</code>, where <code>package.json</code> and <code>wrangler.jsonc</code> live.</p>
+          <div class="code-wrap"><div class="code-label">TERMINAL <button class="copy" type="button" hidden aria-live="polite">Copy</button></div><pre tabindex="0"><code>git clone https://github.com/cloudbridgeuy/circular
+cd circular
+npm ci
+npm run build
+npx wrangler dev --var LOCAL_ACCESS_BYPASS:1</code></pre></div>
+          <p><code>npm run build</code> runs <code>blood build circular.mcp.wasm.handle --target wasm32-unknown-unknown --emit cdylib -o build/circular.wasm</code>. Blood WASM runs under Wrangler and Workers. There is no native CLI.</p>
+          <p>Connect your MCP client to <code>http://127.0.0.1:8787/mcp</code>. With the local bypass enabled, loopback requests need no Cloudflare Access login.</p>
+          <p class="manual-note">The bypass applies only to loopback requests. Never set <code>LOCAL_ACCESS_BYPASS</code> in a deployed environment.</p>
+        </section>
         <section class="manual-section" id="teams">
-          <p class="number">02 / REFERENCE</p>
+          <p class="number">04 / REFERENCE</p>
           <h2>Teams<span class="accent">.</span></h2>
           <article class="tool" id="create_team">
             <h3><a href="#create_team"><code>create_team</code></a></h3>
@@ -107,7 +161,7 @@ auth = "oauth"</code>
           </article>
         </section>
         <section class="manual-section" id="tickets">
-          <p class="number">03 / REFERENCE</p>
+          <p class="number">05 / REFERENCE</p>
           <h2>Tickets<span class="accent">.</span></h2>
           <article class="tool" id="create_ticket">
             <h3><a href="#create_ticket"><code>create_ticket</code></a></h3>
@@ -193,7 +247,7 @@ auth = "oauth"</code>
           </article>
         </section>
         <section class="manual-section" id="projects">
-          <p class="number">04 / REFERENCE</p>
+          <p class="number">06 / REFERENCE</p>
           <h2>Projects<span class="accent">.</span></h2>
           <article class="tool" id="create_project">
             <h3><a href="#create_project"><code>create_project</code></a></h3>
@@ -257,7 +311,7 @@ auth = "oauth"</code>
           </article>
         </section>
         <section class="manual-section" id="ticket-types">
-          <p class="number">05 / REFERENCE</p>
+          <p class="number">07 / REFERENCE</p>
           <h2>Ticket types<span class="accent">.</span></h2>
           <article class="tool" id="create_ticket_type">
             <h3><a href="#create_ticket_type"><code>create_ticket_type</code></a></h3>
@@ -318,7 +372,7 @@ auth = "oauth"</code>
           </article>
         </section>
         <section class="manual-section" id="documents">
-          <p class="number">06 / REFERENCE</p>
+          <p class="number">08 / REFERENCE</p>
           <h2>Documents<span class="accent">.</span></h2>
           <article class="tool" id="create_document">
             <h3><a href="#create_document"><code>create_document</code></a></h3>
@@ -402,7 +456,7 @@ auth = "oauth"</code>
           </article>
         </section>
         <section class="manual-section" id="comments">
-          <p class="number">07 / REFERENCE</p>
+          <p class="number">09 / REFERENCE</p>
           <h2>Comments<span class="accent">.</span></h2>
           <article class="tool" id="add_comment">
             <h3><a href="#add_comment"><code>add_comment</code></a></h3>
@@ -465,7 +519,7 @@ auth = "oauth"</code>
           </article>
         </section>
         <section class="manual-section" id="dependencies">
-          <p class="number">08 / REFERENCE</p>
+          <p class="number">10 / REFERENCE</p>
           <h2>Dependencies<span class="accent">.</span></h2>
           <article class="tool" id="add_blocker">
             <h3><a href="#add_blocker"><code>add_blocker</code></a></h3>
@@ -528,7 +582,7 @@ auth = "oauth"</code>
           </article>
         </section>
         <section class="manual-section" id="attachments">
-          <p class="number">09 / REFERENCE</p>
+          <p class="number">11 / REFERENCE</p>
           <h2>Attachments<span class="accent">.</span></h2>
           <article class="tool" id="attach_file">
             <h3><a href="#attach_file"><code>attach_file</code></a></h3>
@@ -595,12 +649,13 @@ auth = "oauth"</code>
     </main>
     <footer class="site-footer">
       <div class="container footer-inner">
-        <a class="brand" href="/">
+        <a class="brand" href="../index.html">
           <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><path fill-rule="evenodd" d="M15 1a14 14 0 1 1 0 28 14 14 0 0 1 0-28Zm0 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>circular</a>
         <span>v1.0.0</span>
         <div>
-          <a href="/docs/index.html">Documentation</a>
-          <a href="/#connect">Connect</a>
+          <a href="index.html">Documentation</a>
+          <a href="https://github.com/cloudbridgeuy/circular">GitHub</a>
+          <a href="../index.html#connect">Connect</a>
         </div>
       </div>
     </footer>
