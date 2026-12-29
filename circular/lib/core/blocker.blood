@@ -1,0 +1,54 @@
+namespace circular.lib.core
+
+@derive(Eq, Show)
+pub struct Dependency {
+    pub from: TicketNumber
+    pub to: TicketNumber
+}
+
+@derive(Show)
+pub enum BlockerError {
+    UnknownTicket { number: TicketNumber }
+    SelfBlocker { number: TicketNumber }
+    WouldCycle { path: Vec<TicketNumber> }
+    NotBlocked { ticket: TicketNumber, blocker: TicketNumber }
+}
+
+pub fn Dependency.find_cycle(added: Dependency, existing: [Dependency]) -> Option<Vec<TicketNumber>> {
+    let trails: Vec<Vec<TicketNumber>> = [[added.from.clone(), added.to.clone()]]
+    let reached: Vec<TicketNumber> = [added.to.clone()]
+    let next: u64 = 0
+    while next < trails.len() {
+        let trail = trails[next].clone()
+        next += 1
+        let last = trail[trail.len() - 1].clone()
+        if last == added.from {
+            return .Some(trail)
+        }
+        for dependency in existing {
+            if dependency.from == last && !reached.contains(dependency.to) {
+                reached.push(dependency.to.clone())
+                let longer = trail.clone()
+                longer.push(dependency.to.clone())
+                trails.push(move longer)
+            }
+        }
+    }
+    .None
+}
+
+pub fn Dependency.check_blocker(added: Dependency, tickets: [TicketNumber], existing: [Dependency]) fails { BlockerError } {
+    let known = tickets.to_vec()
+    if !known.contains(added.from) {
+        fail BlockerError.UnknownTicket { number: added.from.clone() }
+    }
+    if !known.contains(added.to) {
+        fail BlockerError.UnknownTicket { number: added.to.clone() }
+    }
+    if added.from == added.to {
+        fail BlockerError.SelfBlocker { number: added.from.clone() }
+    }
+    if Dependency.find_cycle(added, existing) is .Some(path) {
+        fail BlockerError.WouldCycle { path: path.clone() }
+    }
+}

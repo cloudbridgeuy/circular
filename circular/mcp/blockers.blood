@@ -1,0 +1,186 @@
+namespace circular.mcp
+
+@derive(std.Json)
+priv struct BlockerLink {
+    ticket: str
+    blocker: str
+}
+
+@derive(std.Json)
+priv struct BlockerQuery {
+    ticket: str
+}
+
+@derive(std.Json)
+priv struct BlockerList {
+    ticket: str
+    blocked_by: Vec<str>
+    blocks: Vec<str>
+}
+
+priv fn run_blocker_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
+    try {
+        match call.name {
+            "add_blocker" => add_blocker(call)?,
+            "remove_blocker" => remove_blocker(call)?,
+            _ => list_blockers(call)?,
+        }
+    } catch {
+        circular.lib.core.TicketNumberError.Malformed => refusal("a ticket number looks like BLD-1"),
+        circular.lib.core.BlockerError.UnknownTicket { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} does not exist"),
+        circular.lib.core.BlockerError.SelfBlocker { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} cannot block itself"),
+        circular.lib.core.BlockerError.WouldCycle { path } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(path[0])} cannot be blocked by ${circular.lib.core.TicketNumber.to_str(path[1])} because that forms a cycle: ${cycle_text(path)}"),
+        circular.lib.core.BlockerError.NotBlocked { ticket, blocker } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(ticket)} is not blocked by ${circular.lib.core.TicketNumber.to_str(blocker)}"),
+        StorageError.Failed => refusal("storage failed"),
+        StorageError.TooLarge => refusal("the stored blockers are too large to read"),
+        StorageError.Unreadable => refusal("the stored blockers are unreadable"),
+        std.json.Bad { .. } => refusal("blocker tools need string ticket and blocker numbers"),
+        mcp.Error { .. } => refusal("the result could not be encoded"),
+    }
+}
+
+priv fn add_blocker(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TicketNumberError,
+    circular.lib.core.BlockerError,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<BlockerLink>()?
+    let ticket = circular.lib.core.TicketNumber.parse(arguments.ticket)?
+    let blocker = circular.lib.core.TicketNumber.parse(arguments.blocker)?
+    ensure_ticket_schema()?
+    ensure_blocker_schema()?
+    let tickets = known_tickets([ticket.clone(), blocker.clone()])?
+    let existing = dependencies_from(blocker.clone())?
+    let added = circular.lib.core.Dependency { from: ticket, to: blocker }
+    circular.lib.core.Dependency.check_blocker(added, tickets, existing)?
+    let link = blocker_link(added.from, added.to)
+    let _ = Db.run(
+        "INSERT OR IGNORE INTO ticket_blockers (ticket, blocker) VALUES (?, ?)",
+        [link.ticket.clone(), link.blocker.clone()],
+    )?
+    mcp.Tool.Result.structured(link)?
+}
+
+priv fn remove_blocker(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TicketNumberError,
+    circular.lib.core.BlockerError,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<BlockerLink>()?
+    let ticket = circular.lib.core.TicketNumber.parse(arguments.ticket)?
+    let blocker = circular.lib.core.TicketNumber.parse(arguments.blocker)?
+    ensure_ticket_schema()?
+    ensure_blocker_schema()?
+    require_ticket(ticket)?
+    require_ticket(blocker)?
+    let link = blocker_link(ticket, blocker)
+    let stored = Db.run(
+        "SELECT ticket FROM ticket_blockers WHERE ticket = ? AND blocker = ?",
+        [link.ticket.clone(), link.blocker.clone()],
+    )?
+    if stored.is_empty() {
+        fail circular.lib.core.BlockerError.NotBlocked { ticket, blocker }
+    }
+    let _ = Db.run(
+        "DELETE FROM ticket_blockers WHERE ticket = ? AND blocker = ?",
+        [link.ticket.clone(), link.blocker.clone()],
+    )?
+    mcp.Tool.Result.structured(link)?
+}
+
+priv fn list_blockers(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TicketNumberError,
+    circular.lib.core.BlockerError,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<BlockerQuery>()?
+    let number = circular.lib.core.TicketNumber.parse(arguments.ticket)?
+    ensure_ticket_schema()?
+    ensure_blocker_schema()?
+    require_ticket(number)?
+    let ticket = circular.lib.core.TicketNumber.to_str(number)
+    let blocked_by = linked_numbers(
+        "SELECT t.number FROM ticket_blockers b JOIN tickets t ON t.number = b.blocker WHERE b.ticket = ? ORDER BY t.team ASC, t.seq ASC",
+        ticket.clone(),
+    )?
+    let blocks = linked_numbers(
+        "SELECT t.number FROM ticket_blockers b JOIN tickets t ON t.number = b.ticket WHERE b.blocker = ? ORDER BY t.team ASC, t.seq ASC",
+        ticket.clone(),
+    )?
+    mcp.Tool.Result.structured(BlockerList { ticket, blocked_by, blocks })?
+}
+
+priv fn ensure_blocker_schema() needs { Db } fails { StorageError } {
+    let _ = Db.run("CREATE TABLE IF NOT EXISTS ticket_blockers (ticket TEXT NOT NULL, blocker TEXT NOT NULL, PRIMARY KEY (ticket, blocker))", [])?
+}
+
+priv fn known_tickets(numbers: [circular.lib.core.TicketNumber]) -> Vec<circular.lib.core.TicketNumber> needs { Db } fails { StorageError } {
+    let known: Vec<circular.lib.core.TicketNumber> = []
+    for number in numbers {
+        let rows = Db.run("SELECT number FROM tickets WHERE number = ?", [circular.lib.core.TicketNumber.to_str(number)])?
+        if !rows.is_empty() {
+            known.push(number.clone())
+        }
+    }
+    known
+}
+
+priv fn require_ticket(number: circular.lib.core.TicketNumber) needs { Db } fails { circular.lib.core.BlockerError, StorageError } {
+    if known_tickets([number.clone()])?.is_empty() {
+        fail circular.lib.core.BlockerError.UnknownTicket { number: number.clone() }
+    }
+}
+
+priv fn linked_numbers(statement: str, ticket: str) -> Vec<str> needs { Db } fails { StorageError } {
+    let numbers: Vec<str> = []
+    for row in Db.run(statement.clone(), [ticket.clone()])? {
+        if row.len() != 1 {
+            fail StorageError.Unreadable
+        }
+        numbers.push(row[0].clone())
+    }
+    numbers
+}
+
+priv fn dependencies_from(start: circular.lib.core.TicketNumber) -> Vec<circular.lib.core.Dependency> needs { Db } fails { StorageError } {
+    let found: Vec<circular.lib.core.Dependency> = []
+    let reached: Vec<circular.lib.core.TicketNumber> = [start.clone()]
+    let next: u64 = 0
+    while next < reached.len() {
+        let from = reached[next].clone()
+        next += 1
+        let text = circular.lib.core.TicketNumber.to_str(from)
+        let rows = Db.run(
+            "SELECT number FROM tickets WHERE parent = ? UNION SELECT blocker FROM ticket_blockers WHERE ticket = ?",
+            [text.clone(), text],
+        )?
+        for row in rows {
+            if row.len() != 1 {
+                fail StorageError.Unreadable
+            }
+            let to = parsed_number(row[0])?
+            if !reached.contains(to) {
+                reached.push(to.clone())
+            }
+            found.push(circular.lib.core.Dependency { from: from.clone(), to })
+        }
+    }
+    found
+}
+
+priv fn blocker_link(ticket: circular.lib.core.TicketNumber, blocker: circular.lib.core.TicketNumber) -> BlockerLink {
+    BlockerLink {
+        ticket: circular.lib.core.TicketNumber.to_str(ticket),
+        blocker: circular.lib.core.TicketNumber.to_str(blocker),
+    }
+}
+
+priv fn cycle_text(path: [circular.lib.core.TicketNumber]) -> str {
+    std.text.join([circular.lib.core.TicketNumber.to_str(number) for number in path], " -> ")
+}

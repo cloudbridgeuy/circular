@@ -112,6 +112,11 @@ priv struct UnknownTicket {
     number: circular.lib.core.TicketNumber
 }
 
+@derive(Show)
+priv struct ParentCycle {
+    path: Vec<circular.lib.core.TicketNumber>
+}
+
 priv fn run_ticket_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
     try {
         match call.name {
@@ -143,6 +148,7 @@ priv fn run_ticket_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
         circular.lib.core.ParentError.Unknown { number } => refusal("parent ticket ${circular.lib.core.TicketNumber.to_str(number)} does not exist"),
         circular.lib.core.ParentError.SelfParent { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} cannot be its own parent"),
         circular.lib.core.ParentError.WouldCycle { number, parent } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} cannot have parent ${circular.lib.core.TicketNumber.to_str(parent)} because ${circular.lib.core.TicketNumber.to_str(parent)} is below it"),
+        ParentCycle { path } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(path[1])} cannot have parent ${circular.lib.core.TicketNumber.to_str(path[0])} because that forms a cycle: ${cycle_text(path)}"),
         UnknownTicket { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} does not exist"),
         InvalidTicketAfter { .. } => refusal("list_tickets: after must be the after value of a previous reply"),
         StorageError.Failed => refusal("storage failed"),
@@ -283,6 +289,7 @@ priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
     circular.lib.core.ScoreError,
     circular.lib.core.ParentError,
     UnknownTicket,
+    ParentCycle,
     StorageError,
     mcp.Error,
 } {
@@ -374,6 +381,9 @@ priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
         lineage = stored_lineage(wanted)?
     }
     let ticket = circular.lib.core.Ticket.update(move stored, move title, move description, status, move project, projects, move ticket_type, types, move priority, move due_date, move score, move parent, lineage)?
+    if arguments.parent.is_some() && ticket.parent is .Some(wanted) {
+        refuse_dependency_cycle(wanted, ticket.number)?
+    }
     let record = ticket_record(ticket)
     let _ = Db.run(
         "UPDATE tickets SET title = ?, description = ?, status = ?, project = ?, ticket_type = ?, priority = ?, due_date = ?, score = ?, parent = ? WHERE number = ?",
@@ -510,6 +520,15 @@ priv fn list_tickets(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails 
         next = .Some(tickets[PAGE_SIZE - 1].number.clone())
     }
     mcp.Tool.Result.structured(TicketList { tickets, after: next })?
+}
+
+priv fn refuse_dependency_cycle(parent: circular.lib.core.TicketNumber, child: circular.lib.core.TicketNumber) needs { Db } fails { ParentCycle, StorageError } {
+    ensure_blocker_schema()?
+    let existing = dependencies_from(child.clone())?
+    let added = circular.lib.core.Dependency { from: parent.clone(), to: child.clone() }
+    if circular.lib.core.Dependency.find_cycle(added, existing) is .Some(path) {
+        fail ParentCycle { path: path.clone() }
+    }
 }
 
 priv fn stored_lineage(number: circular.lib.core.TicketNumber) -> Vec<circular.lib.core.TicketNumber> needs { Db } fails { StorageError } {

@@ -1561,3 +1561,118 @@ test "tickets stored by 0.6.0 take a parent and their sub-tickets are paged in b
         assert std.json.encode(pages[1].numbers.clone()) == r#"["BLD-51","OPS-2"]"#
     }
 }
+
+priv fn link(ticket: str, blocker: str) -> str {
+    "{\"ticket\":\"$ticket\",\"blocker\":\"$blocker\"}"
+}
+
+priv fn linked(tool: str, ticket: str, blocker: str) -> bool needs { Db } {
+    call(tool, link(ticket, blocker)).contains("\"structuredContent\":${link(ticket, blocker)}")
+}
+
+priv fn blockers_are(ticket: str, blocked_by: str, blocks: str) -> bool needs { Db } {
+    call("list_blockers", "{\"ticket\":\"$ticket\"}").contains("\"structuredContent\":{\"ticket\":\"$ticket\",\"blocked_by\":$blocked_by,\"blocks\":$blocks}")
+}
+
+test "blockers are added across teams, listed in both directions and removed, and invalid requests change nothing" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        for index in 1..=10 {
+            assert opened("BLD")? == "BLD-$index"
+        }
+        assert opened("OPS")? == "OPS-1"
+        assert blockers_are("BLD-1", "[]", "[]")
+        assert call("add_blocker", link("bld-1", "ops-1")).contains("\"structuredContent\":${link("BLD-1", "OPS-1")}")
+        assert linked("add_blocker", "BLD-1", "BLD-10")
+        assert linked("add_blocker", "BLD-1", "BLD-2")
+        assert linked("add_blocker", "BLD-1", "BLD-2")
+        assert linked("add_blocker", "OPS-1", "BLD-3")
+        assert linked("add_blocker", "BLD-10", "BLD-3")
+        assert linked("add_blocker", "BLD-2", "BLD-3")
+        assert blockers_are("BLD-1", r#"["BLD-2","BLD-10","OPS-1"]"#, "[]")
+        assert blockers_are("BLD-3", "[]", r#"["BLD-2","BLD-10","OPS-1"]"#)
+        assert blockers_are("OPS-1", r#"["BLD-3"]"#, r#"["BLD-1"]"#)
+        assert call("list_blockers", r#"{"ticket":"ops-1"}"#).contains(r#""structuredContent":{"ticket":"OPS-1","#)
+        let malformed = "a ticket number looks like BLD-1"
+        for tool in ["add_blocker", "remove_blocker"] {
+            for number in ["", "BLD", "BLD-0", "BLD-x"] {
+                assert refused_with(tool, link(number, "BLD-2"), malformed)?
+                assert refused_with(tool, link("BLD-1", number), malformed)?
+            }
+            for number in ["BLD-11", "WEB-1"] {
+                let unknown = "ticket $number does not exist"
+                assert refused_with(tool, link(number, "BLD-2"), unknown)?
+                assert refused_with(tool, link("BLD-1", number), unknown)?
+            }
+            for arguments in [r#"{"ticket":"BLD-1"}"#, r#"{"blocker":"BLD-2"}"#, r#"{"ticket":"BLD-1","blocker":2}"#] {
+                assert refused_with(tool, arguments, "blocker tools need string ticket and blocker numbers")?
+            }
+        }
+        assert refused_with("list_blockers", r#"{"ticket":"BLD"}"#, malformed)?
+        assert refused_with("list_blockers", r#"{"ticket":"BLD-11"}"#, "ticket BLD-11 does not exist")?
+        assert refused_with("remove_blocker", link("BLD-2", "BLD-1"), "ticket BLD-2 is not blocked by BLD-1")?
+        assert refused_with("remove_blocker", link("BLD-4", "BLD-5"), "ticket BLD-4 is not blocked by BLD-5")?
+        assert blockers_are("BLD-1", r#"["BLD-2","BLD-10","OPS-1"]"#, "[]")
+        assert blockers_are("BLD-2", r#"["BLD-3"]"#, r#"["BLD-1"]"#)
+        assert opened("BLD")? == "BLD-11"
+        assert blockers_are("BLD-11", "[]", "[]")
+        assert call("remove_blocker", link("bld-1", "bld-2")).contains("\"structuredContent\":${link("BLD-1", "BLD-2")}")
+        assert refused_with("remove_blocker", link("BLD-1", "BLD-2"), "ticket BLD-1 is not blocked by BLD-2")?
+        assert blockers_are("BLD-1", r#"["BLD-10","OPS-1"]"#, "[]")
+        assert blockers_are("BLD-2", r#"["BLD-3"]"#, "[]")
+    }
+}
+
+test "a ticket that would block itself or close a blocker cycle is refused with nothing saved" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        assert opened("BLD")? == "BLD-1"
+        assert opened("BLD")? == "BLD-2"
+        assert opened("OPS")? == "OPS-1"
+        assert refused_with("add_blocker", link("BLD-1", "bld-1"), "ticket BLD-1 cannot block itself")?
+        assert blockers_are("BLD-1", "[]", "[]")
+        assert linked("add_blocker", "BLD-1", "BLD-2")
+        assert refused_with("add_blocker", link("BLD-2", "BLD-1"), "ticket BLD-2 cannot be blocked by BLD-1 because that forms a cycle: BLD-2 -> BLD-1 -> BLD-2")?
+        assert linked("add_blocker", "BLD-2", "OPS-1")
+        assert refused_with("add_blocker", link("OPS-1", "BLD-1"), "ticket OPS-1 cannot be blocked by BLD-1 because that forms a cycle: OPS-1 -> BLD-1 -> BLD-2 -> OPS-1")?
+        assert blockers_are("BLD-1", r#"["BLD-2"]"#, "[]")
+        assert blockers_are("BLD-2", r#"["OPS-1"]"#, r#"["BLD-1"]"#)
+        assert blockers_are("OPS-1", "[]", r#"["BLD-2"]"#)
+    }
+}
+
+test "a cycle through both blockers and sub-tickets is refused from either side with the links unchanged" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert opened("BLD")? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-1"))? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-2"))? == "BLD-2"
+        assert opened("BLD")? == "BLD-4"
+        assert refused_with("add_blocker", link("BLD-2", "BLD-1"), "ticket BLD-2 cannot be blocked by BLD-1 because that forms a cycle: BLD-2 -> BLD-1 -> BLD-2")?
+        assert refused_with("add_blocker", link("BLD-3", "BLD-1"), "ticket BLD-3 cannot be blocked by BLD-1 because that forms a cycle: BLD-3 -> BLD-1 -> BLD-2 -> BLD-3")?
+        assert linked("add_blocker", "BLD-1", "BLD-3")
+        assert linked("add_blocker", "BLD-3", "BLD-4")
+        assert refused_with("add_blocker", link("BLD-4", "BLD-2"), "ticket BLD-4 cannot be blocked by BLD-2 because that forms a cycle: BLD-4 -> BLD-2 -> BLD-3 -> BLD-4")?
+        assert blockers_are("BLD-2", "[]", "[]")
+        assert blockers_are("BLD-3", r#"["BLD-4"]"#, r#"["BLD-1"]"#)
+        assert blockers_are("BLD-4", "[]", r#"["BLD-3"]"#)
+
+        assert opened("BLD")? == "BLD-5"
+        assert opened("BLD")? == "BLD-6"
+        assert opened("BLD")? == "BLD-7"
+        assert opened("BLD")? == "BLD-8"
+        assert parent_of(change_ticket("BLD-5", r#""parent":"BLD-8""#))? == "BLD-8"
+        assert linked("add_blocker", "BLD-5", "BLD-6")
+        assert refused_with("update_ticket", r#"{"number":"BLD-5","title":"Lost","parent":"BLD-6"}"#, "ticket BLD-5 cannot have parent BLD-6 because that forms a cycle: BLD-6 -> BLD-5 -> BLD-6")?
+        assert linked("add_blocker", "BLD-6", "BLD-7")
+        assert refused_with("update_ticket", r#"{"number":"BLD-5","title":"Lost","parent":"bld-7"}"#, "ticket BLD-5 cannot have parent BLD-7 because that forms a cycle: BLD-7 -> BLD-5 -> BLD-6 -> BLD-7")?
+        assert !call("list_tickets", "{}").contains("Lost")
+        assert parent_of(read_ticket("BLD-5"))? == "BLD-8"
+        assert parent_of(read_ticket("BLD-6"))? == ""
+        assert parent_of(read_ticket("BLD-7"))? == ""
+        assert blockers_are("BLD-5", r#"["BLD-6"]"#, "[]")
+        assert blockers_are("BLD-6", r#"["BLD-7"]"#, r#"["BLD-5"]"#)
+    }
+}

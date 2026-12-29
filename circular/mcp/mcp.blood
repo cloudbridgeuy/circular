@@ -37,6 +37,8 @@ priv fn serve(request: [u8]) -> Vec<u8> needs { Db } fails { mcp.Error } {
                     run_document_tool(call)
                 } else if call.name == "add_comment" || call.name == "edit_comment" || call.name == "delete_comment" || call.name == "list_comments" {
                     run_comment_tool(call)
+                } else if call.name == "add_blocker" || call.name == "remove_blocker" || call.name == "list_blockers" {
+                    run_blocker_tool(call)
                 } else {
                     run_tool(call)
                 }
@@ -122,6 +124,15 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
     let list_comments_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"ticket":{"type":"string","description":"a ticket number such as BLD-1"},"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}},"required":["ticket"]}"#,
     )?
+    let add_blocker_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"ticket":{"type":"string","description":"the blocked ticket number such as BLD-1"},"blocker":{"type":"string","description":"the number of the ticket that blocks it"}},"required":["ticket","blocker"]}"#,
+    )?
+    let remove_blocker_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"ticket":{"type":"string","description":"the blocked ticket number such as BLD-1"},"blocker":{"type":"string","description":"the number of the ticket that blocks it"}},"required":["ticket","blocker"]}"#,
+    )?
+    let list_blockers_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"ticket":{"type":"string","description":"a ticket number such as BLD-1"}},"required":["ticket"]}"#,
+    )?
     let catalog = mcp.Catalog.new(
         mcp.Catalog.Spec {
             tools: [
@@ -148,6 +159,9 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
                 mcp.Tool.new("edit_comment", "Replace the body of a comment.", move edit_comment_schema),
                 mcp.Tool.new("delete_comment", "Delete a comment.", move delete_comment_schema),
                 mcp.Tool.new("list_comments", "List the comments of a ticket oldest first, at most 10 per call.", move list_comments_schema),
+                mcp.Tool.new("add_blocker", "Record that a ticket is blocked by another ticket.", move add_blocker_schema),
+                mcp.Tool.new("remove_blocker", "Remove a blocker from a ticket.", move remove_blocker_schema),
+                mcp.Tool.new("list_blockers", "List the tickets that block a ticket and the tickets it blocks.", move list_blockers_schema),
             ],
         },
     )?
