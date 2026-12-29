@@ -4,6 +4,13 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-29
+
+### Added
+
+- Sub-tickets (`GUZ-2330`): `create_ticket` takes an optional `parent` ticket number, `update_ticket` sets or changes it (`""` detaches the ticket from its parent), `get_ticket` and `list_tickets` return it, and `list_tickets` filters by `parent`, returning direct sub-tickets only. Hierarchies can be any number of levels deep and can cross teams. A parent that does not exist, a ticket as its own parent and a parent that would create an ancestor cycle are refused.
+- Storage: idempotent `ALTER TABLE tickets ADD COLUMN parent TEXT NOT NULL DEFAULT ''` SQLite migration for existing databases.
+
 ## [0.6.0] - 2026-12-29
 
 ### Added

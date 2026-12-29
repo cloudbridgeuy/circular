@@ -35,10 +35,10 @@ const shape = (required = [], optional = []) => ({ required: required.sort(), op
 const EXPECTED_TOOLS = {
   create_team: shape(['key', 'name']),
   list_teams: shape([], ['after']),
-  create_ticket: shape(['team', 'title'], ['description', 'project', 'ticket_type', 'priority', 'due_date', 'score']),
+  create_ticket: shape(['team', 'title'], ['description', 'project', 'ticket_type', 'priority', 'due_date', 'score', 'parent']),
   get_ticket: shape(['number']),
-  update_ticket: shape(['number'], ['title', 'description', 'status', 'project', 'ticket_type', 'priority', 'due_date', 'score']),
-  list_tickets: shape([], ['team', 'project', 'ticket_type', 'status', 'priority', 'due_before', 'due_after', 'sort', 'after']),
+  update_ticket: shape(['number'], ['title', 'description', 'status', 'project', 'ticket_type', 'priority', 'due_date', 'score', 'parent']),
+  list_tickets: shape([], ['team', 'project', 'ticket_type', 'status', 'priority', 'due_before', 'due_after', 'sort', 'after', 'parent']),
   create_project: shape(['key', 'name'], ['description']),
   get_project: shape(['key']),
   update_project: shape(['key'], ['name', 'description']),
