@@ -31,12 +31,19 @@ pub struct Ticket {
     pub description: TicketDescription
     pub status: TicketStatus
     pub project: Option<ProjectKey>
+    pub ticket_type: Option<TicketTypeName>
 }
 
 pub enum ProjectChange {
     Keep
     Clear
     Set { key: ProjectKey }
+}
+
+pub enum TicketTypeChange {
+    Keep
+    Clear
+    Set { name: TicketTypeName }
 }
 
 @derive(Copy, Show)
@@ -65,11 +72,13 @@ pub enum CreateTicketError {
     UnknownTeam { key: TeamKey }
     NumbersExhausted { key: TeamKey }
     UnknownProject { key: ProjectKey }
+    UnknownType { name: TicketTypeName }
 }
 
 @derive(Show)
 pub enum UpdateTicketError {
     UnknownProject { key: ProjectKey }
+    UnknownType { name: TicketTypeName }
 }
 
 pub fn TicketTitle.parse(raw: str) -> TicketTitle fails { TicketTitleError } {
@@ -164,6 +173,8 @@ pub fn Ticket.create(
     move description: TicketDescription,
     move project: Option<ProjectKey>,
     projects: [Project],
+    move ticket_type: Option<TicketTypeName>,
+    types: [TicketTypeName],
 ) -> Ticket fails { CreateTicketError } {
     if !has_team(existing, team) {
         fail CreateTicketError.UnknownTeam { key: team }
@@ -176,8 +187,16 @@ pub fn Ticket.create(
             fail CreateTicketError.UnknownProject { key: key.clone() }
         }
     }
+    let assigned_type: Option<TicketTypeName> = if ticket_type is .Some(name) {
+        let .Some(configured) = configured_type(types, name) else {
+            fail CreateTicketError.UnknownType { name: name.clone() }
+        }
+        .Some(configured)
+    } else {
+        .None
+    }
     let number = TicketNumber { team, seq: last_seq + 1 }
-    Ticket { number, title, description, status: .Backlog, project }
+    Ticket { number, title, description, status: .Backlog, project, ticket_type: assigned_type }
 }
 
 pub fn Ticket.update(
@@ -187,6 +206,8 @@ pub fn Ticket.update(
     status: Option<TicketStatus>,
     move project: ProjectChange,
     projects: [Project],
+    move ticket_type: TicketTypeChange,
+    types: [TicketTypeName],
 ) -> Ticket fails { UpdateTicketError } {
     let assigned: Option<ProjectKey> = match move project {
         .Keep => ticket.project,
@@ -198,12 +219,23 @@ pub fn Ticket.update(
             .Some(key)
         }
     }
+    let assigned_type: Option<TicketTypeName> = match move ticket_type {
+        .Keep => ticket.ticket_type,
+        .Clear => .None,
+        .Set { name } => {
+            let .Some(configured) = configured_type(types, name) else {
+                fail UpdateTicketError.UnknownType { name }
+            }
+            .Some(configured)
+        }
+    }
     Ticket {
         number: ticket.number,
         title: title ?? ticket.title,
         description: description ?? ticket.description,
         status: status ?? ticket.status,
         project: assigned,
+        ticket_type: assigned_type,
     }
 }
 

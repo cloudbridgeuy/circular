@@ -1,0 +1,209 @@
+namespace circular.mcp
+
+@derive(std.Json)
+priv struct TicketTypeArguments {
+    name: str
+}
+
+@derive(std.Json)
+priv struct TicketTypeRename {
+    name: str
+    new_name: str
+}
+
+@derive(std.Json)
+priv struct TicketTypeRecord {
+    name: str
+}
+
+@derive(std.Json)
+priv struct DeletedTicketType {
+    deleted: str
+}
+
+@derive(std.Json)
+priv struct TicketTypeList {
+    types: Vec<str>
+    @std.Json(omit_empty)
+    after: Option<str>
+}
+
+priv fn run_ticket_type_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
+    try {
+        match call.name {
+            "create_ticket_type" => create_ticket_type(call)?,
+            "rename_ticket_type" => rename_ticket_type(call)?,
+            "delete_ticket_type" => delete_ticket_type(call)?,
+            _ => list_ticket_types(call)?,
+        }
+    } catch {
+        circular.lib.core.TicketTypeNameError.Blank => refusal("a ticket type name must not be blank"),
+        circular.lib.core.TicketTypeNameError.TooLong => refusal("a ticket type name has at most 50 characters"),
+        circular.lib.core.TicketTypeOpError.Duplicate { name } => refusal("ticket type ${circular.lib.core.TicketTypeName.as_str(name)} already exists"),
+        circular.lib.core.TicketTypeOpError.Unknown { name } => refusal("ticket type ${circular.lib.core.TicketTypeName.as_str(name)} does not exist"),
+        circular.lib.core.TicketTypeOpError.InUse { name, count } => refusal("ticket type ${circular.lib.core.TicketTypeName.as_str(name)} is in use by $count tickets"),
+        InvalidAfter { .. } => refusal("list_ticket_types: after must be the after value of a previous reply"),
+        StorageError.Failed => refusal("storage failed"),
+        StorageError.TooLarge => refusal("the stored ticket types are too large to read"),
+        StorageError.Unreadable => refusal("the stored ticket types are unreadable"),
+        std.json.Bad { .. } => refusal("create_ticket_type and delete_ticket_type need a string name, rename_ticket_type needs a string name and a string new_name"),
+        mcp.Error { .. } => refusal("the result could not be encoded"),
+    }
+}
+
+priv fn create_ticket_type(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TicketTypeNameError,
+    circular.lib.core.TicketTypeOpError,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<TicketTypeArguments>()?
+    let wanted = circular.lib.core.TicketTypeName.parse(arguments.name)?
+    ensure_ticket_type_schema()?
+    let existing = known_ticket_types(wanted)?
+    let name = circular.lib.core.TicketType.add(move wanted, existing)?
+    insert_ticket_type(name)?
+    mcp.Tool.Result.structured(TicketTypeRecord { name: circular.lib.core.TicketTypeName.as_str(name).to_owned() })?
+}
+
+priv fn rename_ticket_type(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TicketTypeNameError,
+    circular.lib.core.TicketTypeOpError,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<TicketTypeRename>()?
+    let from = circular.lib.core.TicketTypeName.parse(arguments.name)?
+    let wanted = circular.lib.core.TicketTypeName.parse(arguments.new_name)?
+    ensure_ticket_type_schema()?
+    ensure_ticket_schema()?
+    let stored = known_ticket_types(from)?
+    let existing = stored.clone()
+    for taken in known_ticket_types(wanted)? {
+        existing.push(taken.clone())
+    }
+    let to = circular.lib.core.TicketType.rename(from, move wanted, existing)?
+    let new_name = circular.lib.core.TicketTypeName.as_str(to).to_owned()
+    for old in stored {
+        let _ = Db.run(
+            "UPDATE ticket_types SET key = ?, name = ? WHERE key = ?",
+            [circular.lib.core.TicketTypeName.key(to), new_name.clone(), circular.lib.core.TicketTypeName.key(old)],
+        )?
+        let _ = Db.run(
+            "UPDATE tickets SET ticket_type = ? WHERE ticket_type = ?",
+            [new_name.clone(), circular.lib.core.TicketTypeName.as_str(old).to_owned()],
+        )?
+    }
+    mcp.Tool.Result.structured(TicketTypeRecord { name: new_name })?
+}
+
+priv fn delete_ticket_type(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TicketTypeNameError,
+    circular.lib.core.TicketTypeOpError,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<TicketTypeArguments>()?
+    let name = circular.lib.core.TicketTypeName.parse(arguments.name)?
+    ensure_ticket_type_schema()?
+    ensure_ticket_schema()?
+    let existing = known_ticket_types(name)?
+    let deleted = circular.lib.core.TicketTypeName.as_str(name).to_owned()
+    let count: u64 = 0
+    for stored in existing {
+        deleted = circular.lib.core.TicketTypeName.as_str(stored).to_owned()
+        count = tickets_of_type(deleted.clone())?
+    }
+    circular.lib.core.TicketType.remove(name, existing, count)?
+    let _ = Db.run("DELETE FROM ticket_types WHERE key = ?", [circular.lib.core.TicketTypeName.key(name)])?
+    mcp.Tool.Result.structured(DeletedTicketType { deleted })?
+}
+
+priv fn list_ticket_types(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails { InvalidAfter, StorageError, mcp.Error } {
+    let position = ticket_type_position(call.arguments_raw)?
+    ensure_ticket_type_schema()?
+    let rows = Db.run("SELECT name FROM ticket_types WHERE key > ? ORDER BY key ASC LIMIT ${PAGE_SIZE + 1}", [position])?
+    let types: Vec<str> = []
+    for row in rows {
+        types.push(circular.lib.core.TicketTypeName.as_str(listed_ticket_type(row)?).to_owned())
+    }
+    let after: Option<str> = .None
+    if types.len() > PAGE_SIZE {
+        types.truncate(PAGE_SIZE)
+        after = .Some(types[PAGE_SIZE - 1].clone())
+    }
+    mcp.Tool.Result.structured(TicketTypeList { types, after })?
+}
+
+priv fn ticket_type_position(arguments: str) -> str fails { InvalidAfter } {
+    try {
+        let json = std.bytes.of_str(arguments)
+        if std.json.Cursor.new(json).get_field("after")? is .Some(after) {
+            circular.lib.core.TicketTypeName.key(circular.lib.core.TicketTypeName.parse(after.as_str()?)?)
+        } else {
+            ""
+        }
+    } catch {
+        std.json.Bad { .. } => fail InvalidAfter {},
+        circular.lib.core.TicketTypeNameError.Blank => fail InvalidAfter {},
+        circular.lib.core.TicketTypeNameError.TooLong => fail InvalidAfter {},
+    }
+}
+
+priv fn ensure_ticket_type_schema() needs { Db } fails { StorageError } {
+    let _ = Db.run("CREATE TABLE IF NOT EXISTS ticket_types (key TEXT PRIMARY KEY, name TEXT NOT NULL)", [])?
+    let _ = Db.run("CREATE TABLE IF NOT EXISTS ticket_type_meta (id INTEGER PRIMARY KEY CHECK (id = 1), seeded INTEGER NOT NULL)", [])?
+    let seeded = Db.run("SELECT 'seeded' FROM ticket_type_meta WHERE id = 1", [])?
+    if seeded.is_empty() {
+        for name in circular.lib.core.TicketType.defaults() {
+            insert_ticket_type(name)?
+        }
+        let _ = Db.run("INSERT INTO ticket_type_meta (id, seeded) VALUES (1, 1)", [])?
+    }
+}
+
+priv fn insert_ticket_type(name: circular.lib.core.TicketTypeName) needs { Db } fails { StorageError } {
+    let _ = Db.run(
+        "INSERT INTO ticket_types (key, name) VALUES (?, ?)",
+        [circular.lib.core.TicketTypeName.key(name), circular.lib.core.TicketTypeName.as_str(name).to_owned()],
+    )?
+}
+
+priv fn known_ticket_types(name: circular.lib.core.TicketTypeName) -> Vec<circular.lib.core.TicketTypeName> needs { Db } fails {
+    StorageError,
+} {
+    let rows = Db.run("SELECT name FROM ticket_types WHERE key = ?", [circular.lib.core.TicketTypeName.key(name)])?
+    let types: Vec<circular.lib.core.TicketTypeName> = []
+    for row in rows {
+        types.push(listed_ticket_type(row)?)
+    }
+    types
+}
+
+priv fn listed_ticket_type(row: [str]) -> circular.lib.core.TicketTypeName fails { StorageError } {
+    if row.len() != 1 {
+        fail StorageError.Unreadable
+    }
+    parsed_ticket_type(row[0])?
+}
+
+priv fn parsed_ticket_type(text: str) -> circular.lib.core.TicketTypeName fails { StorageError } {
+    try { circular.lib.core.TicketTypeName.parse(text)? } catch {
+        circular.lib.core.TicketTypeNameError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.TicketTypeNameError.TooLong => fail StorageError.Unreadable,
+    }
+}
+
+priv fn tickets_of_type(name: str) -> u64 needs { Db } fails { StorageError } {
+    let rows = Db.run("SELECT CAST(COUNT(*) AS TEXT) FROM tickets WHERE ticket_type = ?", [name.clone()])?
+    if rows.len() != 1 || rows[0].len() != 1 {
+        fail StorageError.Unreadable
+    }
+    try { std.num.parse_u64(rows[0][0])? } catch {
+        std.Malformed { .. } => fail StorageError.Unreadable,
+        std.Overflow { .. } => fail StorageError.Unreadable,
+    }
+}

@@ -6,6 +6,7 @@ priv struct NewTicket {
     title: str
     description: Option<str>
     project: Option<str>
+    ticket_type: Option<str>
 }
 
 @derive(std.Json)
@@ -20,6 +21,7 @@ priv struct TicketChanges {
     description: Option<str>
     status: Option<str>
     project: Option<str>
+    ticket_type: Option<str>
 }
 
 @derive(std.Json)
@@ -31,6 +33,8 @@ priv struct TicketRecord {
     status: str
     @std.Json(omit_empty)
     project: Option<str>
+    @std.Json(omit_empty)
+    ticket_type: Option<str>
 }
 
 @derive(std.Json)
@@ -39,6 +43,7 @@ priv struct TicketFilter {
     status: Option<str>
     after: Option<str>
     project: Option<str>
+    ticket_type: Option<str>
 }
 
 @derive(std.Json)
@@ -49,6 +54,8 @@ priv struct TicketSummary {
     status: str
     @std.Json(omit_empty)
     project: Option<str>
+    @std.Json(omit_empty)
+    ticket_type: Option<str>
 }
 
 @derive(std.Json)
@@ -83,6 +90,10 @@ priv fn run_ticket_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
         circular.lib.core.TicketStatusError.Unknown => refusal("a ticket status is Backlog, Todo, In Progress, Done or Canceled"),
         circular.lib.core.CreateTicketError.UnknownTeam { key } => refusal("team ${circular.lib.core.TeamKey.as_str(key)} does not exist"),
         circular.lib.core.CreateTicketError.NumbersExhausted { key } => refusal("team ${circular.lib.core.TeamKey.as_str(key)} has no ticket numbers left"),
+        circular.lib.core.TicketTypeNameError.Blank => refusal("a ticket type name must not be blank"),
+        circular.lib.core.TicketTypeNameError.TooLong => refusal("a ticket type name has at most 50 characters"),
+        circular.lib.core.CreateTicketError.UnknownType { name } => refusal("ticket type ${circular.lib.core.TicketTypeName.as_str(name)} does not exist"),
+        circular.lib.core.UpdateTicketError.UnknownType { name } => refusal("ticket type ${circular.lib.core.TicketTypeName.as_str(name)} does not exist"),
         circular.lib.core.ProjectKeyError.Malformed => refusal("a project key is 2 to 50 lowercase letters, digits and single hyphens"),
         circular.lib.core.CreateTicketError.UnknownProject { key } => refusal("project ${circular.lib.core.ProjectKey.as_str(key)} does not exist"),
         circular.lib.core.UpdateTicketError.UnknownProject { key } => refusal("project ${circular.lib.core.ProjectKey.as_str(key)} does not exist"),
@@ -93,7 +104,7 @@ priv fn run_ticket_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
         StorageError.Unreadable => refusal("the stored data is unreadable"),
         std.json.Bad { .. } => refusal(
             if call.name == "list_tickets" {
-                "list_tickets: team, status, project and after must be strings"
+                "list_tickets: team, status, project, ticket_type and after must be strings"
             } else {
                 "create_ticket needs a string team and a string title, get_ticket needs a string number, update_ticket needs a string number and string changes"
             },
@@ -109,6 +120,7 @@ priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
     circular.lib.core.TicketDescriptionError,
     circular.lib.core.CreateTicketError,
     circular.lib.core.ProjectKeyError,
+    circular.lib.core.TicketTypeNameError,
     StorageError,
     mcp.Error,
 } {
@@ -118,6 +130,11 @@ priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
     let description = circular.lib.core.TicketDescription.parse(arguments.description.clone() ?? "")?
     let project: Option<circular.lib.core.ProjectKey> = if arguments.project is .Some(raw) {
         .Some(circular.lib.core.ProjectKey.parse(raw)?)
+    } else {
+        .None
+    }
+    let ticket_type: Option<circular.lib.core.TicketTypeName> = if arguments.ticket_type is .Some(raw) {
+        .Some(circular.lib.core.TicketTypeName.parse(raw)?)
     } else {
         .None
     }
@@ -131,7 +148,12 @@ priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
         ensure_project_schema()?
         projects = known_projects(wanted)?
     }
-    let ticket = circular.lib.core.Ticket.create(move key, holders, last, move title, move description, move project, projects)?
+    let types: Vec<circular.lib.core.TicketTypeName> = []
+    if ticket_type is .Some(wanted) {
+        ensure_ticket_type_schema()?
+        types = known_ticket_types(wanted)?
+    }
+    let ticket = circular.lib.core.Ticket.create(move key, holders, last, move title, move description, move project, projects, move ticket_type, types)?
     let record = ticket_record(ticket)
     let sequence = circular.lib.core.TicketNumber.seq(ticket.number)
     let _ = Db.run(
@@ -139,7 +161,7 @@ priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
         [team_key, "$sequence"],
     )?
     let _ = Db.run(
-        "INSERT INTO tickets (number, team, seq, title, description, status, project) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO tickets (number, team, seq, title, description, status, project, ticket_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [
             record.number.clone(),
             record.team.clone(),
@@ -148,6 +170,7 @@ priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
             record.description.clone(),
             record.status.clone(),
             record.project.clone() ?? "",
+            record.ticket_type.clone() ?? "",
         ],
     )?
     mcp.Tool.Result.structured(record)?
@@ -175,6 +198,7 @@ priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
     circular.lib.core.TicketStatusError,
     circular.lib.core.ProjectKeyError,
     circular.lib.core.UpdateTicketError,
+    circular.lib.core.TicketTypeNameError,
     UnknownTicket,
     StorageError,
     mcp.Error,
@@ -205,6 +229,15 @@ priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
     } else {
         .Keep
     }
+    let ticket_type: circular.lib.core.TicketTypeChange = if arguments.ticket_type is .Some(raw) {
+        if raw.is_empty() {
+            .Clear
+        } else {
+            .Set { name: circular.lib.core.TicketTypeName.parse(raw)? }
+        }
+    } else {
+        .Keep
+    }
     ensure_ticket_schema()?
     let stored = stored_ticket(move number)?
     let projects: Vec<circular.lib.core.Project> = []
@@ -212,15 +245,21 @@ priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
         ensure_project_schema()?
         projects = known_projects(key)?
     }
-    let ticket = circular.lib.core.Ticket.update(move stored, move title, move description, status, move project, projects)?
+    let types: Vec<circular.lib.core.TicketTypeName> = []
+    if ticket_type is .Set { name } {
+        ensure_ticket_type_schema()?
+        types = known_ticket_types(name)?
+    }
+    let ticket = circular.lib.core.Ticket.update(move stored, move title, move description, status, move project, projects, move ticket_type, types)?
     let record = ticket_record(ticket)
     let _ = Db.run(
-        "UPDATE tickets SET title = ?, description = ?, status = ?, project = ? WHERE number = ?",
+        "UPDATE tickets SET title = ?, description = ?, status = ?, project = ?, ticket_type = ? WHERE number = ?",
         [
             record.title.clone(),
             record.description.clone(),
             record.status.clone(),
             record.project.clone() ?? "",
+            record.ticket_type.clone() ?? "",
             record.number.clone(),
         ],
     )?
@@ -232,6 +271,7 @@ priv fn list_tickets(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails 
     circular.lib.core.TeamKeyError,
     circular.lib.core.TicketStatusError,
     circular.lib.core.ProjectKeyError,
+    circular.lib.core.TicketTypeNameError,
     InvalidTicketAfter,
     StorageError,
     mcp.Error,
@@ -252,6 +292,11 @@ priv fn list_tickets(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails 
     } else {
         ""
     }
+    let type_key: str = if arguments.ticket_type is .Some(raw) {
+        circular.lib.core.TicketTypeName.key(circular.lib.core.TicketTypeName.parse(raw)?)
+    } else {
+        ""
+    }
     let after: Option<circular.lib.core.TicketNumber> = if arguments.after is .Some(raw) {
         .Some(ticket_position(raw)?)
     } else {
@@ -265,8 +310,8 @@ priv fn list_tickets(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails 
     }
     ensure_ticket_schema()?
     let rows = Db.run(
-        "SELECT number, title, status, project FROM tickets WHERE (team > ? OR (team = ? AND seq > CAST(? AS INTEGER))) AND (? = '' OR team = ?) AND (? = '' OR status = ?) AND (? = '' OR project = ?) ORDER BY team ASC, seq ASC LIMIT ${PAGE_SIZE + 1}",
-        [after_team.clone(), after_team, "$after_sequence", team.clone(), team, status.clone(), status, project.clone(), project],
+        "SELECT number, title, status, project, ticket_type FROM tickets WHERE (team > ? OR (team = ? AND seq > CAST(? AS INTEGER))) AND (? = '' OR team = ?) AND (? = '' OR status = ?) AND (? = '' OR project = ?) AND (? = '' OR LOWER(ticket_type) = ?) ORDER BY team ASC, seq ASC LIMIT ${PAGE_SIZE + 1}",
+        [after_team.clone(), after_team, "$after_sequence", team.clone(), team, status.clone(), status, project.clone(), project, type_key.clone(), type_key],
     )?
     let tickets: Vec<TicketSummary> = []
     for row in rows {
@@ -287,10 +332,11 @@ priv fn ticket_position(raw: str) -> circular.lib.core.TicketNumber fails { Inva
 }
 
 priv fn stored_summary(row: [str]) -> TicketSummary fails { StorageError } {
-    if row.len() != 4 {
+    if row.len() != 5 {
         fail StorageError.Unreadable
     }
     let project = stored_assignment(row[3])?
+    let ticket_type = stored_type(row[4])?
     try {
         let number = circular.lib.core.TicketNumber.parse(row[0])?
         let title = circular.lib.core.TicketTitle.parse(row[1])?
@@ -301,6 +347,7 @@ priv fn stored_summary(row: [str]) -> TicketSummary fails { StorageError } {
             title: circular.lib.core.TicketTitle.as_str(title).to_owned(),
             status: circular.lib.core.TicketStatus.to_str(status),
             project: project_key_text(project),
+            ticket_type: type_name_text(ticket_type),
         }
     } catch {
         circular.lib.core.TicketNumberError.Malformed => fail StorageError.Unreadable,
@@ -313,9 +360,13 @@ priv fn stored_summary(row: [str]) -> TicketSummary fails { StorageError } {
 priv fn ensure_ticket_schema() needs { Db } fails { StorageError } {
     let _ = Db.run("CREATE TABLE IF NOT EXISTS team_sequences (team TEXT PRIMARY KEY, last TEXT NOT NULL)", [])?
     let _ = Db.run(
-        "CREATE TABLE IF NOT EXISTS tickets (number TEXT PRIMARY KEY, team TEXT NOT NULL, seq INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, project TEXT NOT NULL DEFAULT '')",
+        "CREATE TABLE IF NOT EXISTS tickets (number TEXT PRIMARY KEY, team TEXT NOT NULL, seq INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, project TEXT NOT NULL DEFAULT '', ticket_type TEXT NOT NULL DEFAULT '')",
         [],
     )?
+    let typed = Db.run("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tickets' AND sql LIKE '%ticket_type%'", [])?
+    if typed.is_empty() {
+        let _ = Db.run("ALTER TABLE tickets ADD COLUMN ticket_type TEXT NOT NULL DEFAULT ''", [])?
+    }
 }
 
 priv fn last_sequence(team: str) -> u64 needs { Db } fails { StorageError } {
@@ -337,16 +388,17 @@ priv fn stored_ticket(move number: circular.lib.core.TicketNumber) -> circular.l
     StorageError,
 } {
     let rows = Db.run(
-        "SELECT title, description, status, project FROM tickets WHERE number = ?",
+        "SELECT title, description, status, project, ticket_type FROM tickets WHERE number = ?",
         [circular.lib.core.TicketNumber.to_str(number)],
     )?
     if rows.is_empty() {
         fail UnknownTicket { number }
     }
-    if rows[0].len() != 4 {
+    if rows[0].len() != 5 {
         fail StorageError.Unreadable
     }
     let project = stored_assignment(rows[0][3])?
+    let ticket_type = stored_type(rows[0][4])?
     try {
         circular.lib.core.Ticket {
             number,
@@ -354,6 +406,7 @@ priv fn stored_ticket(move number: circular.lib.core.TicketNumber) -> circular.l
             description: circular.lib.core.TicketDescription.parse(rows[0][1])?,
             status: circular.lib.core.TicketStatus.parse(rows[0][2])?,
             project,
+            ticket_type,
         }
     } catch {
         circular.lib.core.TicketTitleError.Blank => fail StorageError.Unreadable,
@@ -371,6 +424,7 @@ priv fn ticket_record(ticket: circular.lib.core.Ticket) -> TicketRecord {
         description: circular.lib.core.TicketDescription.as_str(ticket.description).to_owned(),
         status: circular.lib.core.TicketStatus.to_str(ticket.status),
         project: project_key_text(ticket.project),
+        ticket_type: type_name_text(ticket.ticket_type),
     }
 }
 
@@ -386,6 +440,21 @@ priv fn stored_assignment(text: str) -> Option<circular.lib.core.ProjectKey> fai
 priv fn project_key_text(project: Option<circular.lib.core.ProjectKey>) -> Option<str> {
     if project is .Some(key) {
         .Some(circular.lib.core.ProjectKey.as_str(key).to_owned())
+    } else {
+        .None
+    }
+}
+
+priv fn stored_type(text: str) -> Option<circular.lib.core.TicketTypeName> fails { StorageError } {
+    if text.is_empty() {
+        return .None
+    }
+    .Some(parsed_ticket_type(text)?)
+}
+
+priv fn type_name_text(ticket_type: Option<circular.lib.core.TicketTypeName>) -> Option<str> {
+    if ticket_type is .Some(name) {
+        .Some(circular.lib.core.TicketTypeName.as_str(name).to_owned())
     } else {
         .None
     }

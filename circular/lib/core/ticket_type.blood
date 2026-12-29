@@ -1,0 +1,90 @@
+namespace circular.lib.core
+
+@derive(Eq, Show)
+pub struct TicketTypeName {
+    priv text: str
+}
+
+pub struct TicketType {}
+
+@derive(Copy, Show)
+pub enum TicketTypeNameError {
+    Blank
+    TooLong
+}
+
+@derive(Show)
+pub enum TicketTypeOpError {
+    Duplicate { name: TicketTypeName }
+    Unknown { name: TicketTypeName }
+    InUse { name: TicketTypeName, count: u64 }
+}
+
+pub fn TicketTypeName.parse(raw: str) -> TicketTypeName fails { TicketTypeNameError } {
+    let text = raw.trim()
+    if text.is_empty() {
+        fail TicketTypeNameError.Blank
+    }
+    if code_points(text) > 50 {
+        fail TicketTypeNameError.TooLong
+    }
+    TicketTypeName { text }
+}
+
+pub fn TicketTypeName.as_str(name: TicketTypeName) -> view str {
+    name.text
+}
+
+pub fn TicketTypeName.key(name: TicketTypeName) -> str {
+    std.text.ascii_lower_str(name.text)
+}
+
+pub fn TicketType.defaults() -> Vec<TicketTypeName> {
+    [TicketTypeName { text: text.clone() } for text in ["Epic", "Ticket", "Task", "Subtask", "Bug"]]
+}
+
+pub fn TicketType.add(move name: TicketTypeName, existing: [TicketTypeName]) -> TicketTypeName fails { TicketTypeOpError } {
+    if configured_type(existing, name) is .Some(stored) {
+        fail TicketTypeOpError.Duplicate { name: stored }
+    }
+    name
+}
+
+pub fn TicketType.rename(
+    from: TicketTypeName,
+    move to: TicketTypeName,
+    existing: [TicketTypeName],
+) -> TicketTypeName fails { TicketTypeOpError } {
+    if configured_type(existing, from).is_none() {
+        fail TicketTypeOpError.Unknown { name: from.clone() }
+    }
+    if TicketTypeName.key(from) != TicketTypeName.key(to) {
+        if configured_type(existing, to) is .Some(stored) {
+            fail TicketTypeOpError.Duplicate { name: stored }
+        }
+    }
+    to
+}
+
+pub fn TicketType.remove(
+    name: TicketTypeName,
+    existing: [TicketTypeName],
+    in_use_count: u64,
+) -> () fails { TicketTypeOpError } {
+    let .Some(stored) = configured_type(existing, name) else {
+        fail TicketTypeOpError.Unknown { name: name.clone() }
+    }
+    if in_use_count > 0 {
+        fail TicketTypeOpError.InUse { name: stored, count: in_use_count }
+    }
+}
+
+priv fn configured_type(types: [TicketTypeName], wanted: TicketTypeName) -> Option<TicketTypeName> {
+    let key = TicketTypeName.key(wanted)
+    for candidate in types {
+        if TicketTypeName.key(candidate) == key {
+            return .Some(candidate.clone())
+        }
+    }
+    .None
+}

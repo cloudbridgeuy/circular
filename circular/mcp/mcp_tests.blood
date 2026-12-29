@@ -720,3 +720,147 @@ test "tickets can be filtered by project" {
         }
     }
 }
+
+priv fn type_names() -> Vec<str> needs { Db } fails { std.json.Bad } {
+    let reply = call("list_ticket_types", "{}")
+    assert !refused(reply)?
+    let content = std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?
+    content.field("types")?.decode<Vec<str>>()?
+}
+
+priv fn added_type(name: str) -> str needs { Db } {
+    call("create_ticket_type", "{\"name\":\"$name\"}")
+}
+
+priv fn renamed_type(name: str, new_name: str) -> str needs { Db } {
+    call("rename_ticket_type", "{\"name\":\"$name\",\"new_name\":\"$new_name\"}")
+}
+
+priv fn deleted_type(name: str) -> str needs { Db } {
+    call("delete_ticket_type", "{\"name\":\"$name\"}")
+}
+
+priv fn typed_ticket(team: str, ticket_type: str) -> str needs { Db } {
+    call("create_ticket", "{\"team\":\"$team\",\"title\":\"Fix it\",\"ticket_type\":\"$ticket_type\"}")
+}
+
+priv fn type_of(reply: str) -> str fails { std.json.Bad } {
+    assert !refused(reply)?
+    let content = std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?
+    content.opt_str("ticket_type")? ?? ""
+}
+
+test "Circular starts with the default ticket types and a removed default stays removed" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert std.json.encode(type_names()?) == r#"["Bug","Epic","Subtask","Task","Ticket"]"#
+        assert !refused(deleted_type("Subtask"))?
+        assert std.json.encode(type_names()?) == r#"["Bug","Epic","Task","Ticket"]"#
+        assert std.json.encode(type_names()?) == r#"["Bug","Epic","Task","Ticket"]"#
+    }
+}
+
+test "an agent adds, renames and removes ticket types" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert !refused(added_type("  Spike "))?
+        assert !refused(added_type("chore"))?
+        assert std.json.encode(type_names()?) == r#"["Bug","chore","Epic","Spike","Subtask","Task","Ticket"]"#
+        for name in ["Spike", "sPIKE"] {
+            let duplicate = added_type(name)
+            assert refused(duplicate)?
+            assert duplicate.contains("ticket type Spike already exists")
+        }
+        let blank = added_type("   ")
+        assert refused(blank)?
+        assert blank.contains("a ticket type name must not be blank")
+        let too_long = added_type(repeated("𝔅", 51))
+        assert refused(too_long)?
+        assert too_long.contains("a ticket type name has at most 50 characters")
+        assert !refused(added_type(repeated("𝔅", 50)))?
+        assert !refused(deleted_type(repeated("𝔅", 50)))?
+        assert type_of(typed_ticket("BLD", "Spike"))? == "Spike"
+        assert !refused(renamed_type("spike", "Research"))?
+        assert type_of(read_ticket("BLD-1"))? == "Research"
+        assert !refused(renamed_type("Research", "RESEARCH"))?
+        assert type_of(read_ticket("BLD-1"))? == "RESEARCH"
+        let taken = renamed_type("RESEARCH", "bug")
+        assert refused(taken)?
+        assert taken.contains("ticket type Bug already exists")
+        let missing = renamed_type("Spike", "Other")
+        assert refused(missing)?
+        assert missing.contains("ticket type Spike does not exist")
+        assert type_of(read_ticket("BLD-1"))? == "RESEARCH"
+        assert !refused(deleted_type("CHORE"))?
+        let gone = deleted_type("chore")
+        assert refused(gone)?
+        assert gone.contains("ticket type chore does not exist")
+        assert std.json.encode(type_names()?) == r#"["Bug","Epic","RESEARCH","Subtask","Task","Ticket"]"#
+    }
+}
+
+test "a ticket type is set, changed, cleared and filtered, also on tickets stored before types existed" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        let old_table = try Db.run(
+            "CREATE TABLE tickets (number TEXT PRIMARY KEY, team TEXT NOT NULL, seq INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, project TEXT NOT NULL DEFAULT '')",
+            [],
+        )
+        assert old_table.is_ok()
+        let old_row = try Db.run("INSERT INTO tickets (number, team, seq, title, description, status) VALUES ('OPS-9', 'OPS', 9, 'Old', '', 'Todo')", [])
+        assert old_row.is_ok()
+        assert type_of(read_ticket("OPS-9"))? == ""
+        assert type_of(change_ticket("OPS-9", r#""title":"Still old""#))? == ""
+        assert std.json.encode(ticket_page("{}")?.numbers) == r#"["OPS-9"]"#
+        assert type_of(change_ticket("OPS-9", r#""ticket_type":"Task""#))? == "Task"
+        assert type_of(read_ticket("OPS-9"))? == "Task"
+        assert started_project("alpha")?
+        assert type_of(typed_ticket("BLD", "bUG"))? == "Bug"
+        assert type_of(read_ticket("BLD-1"))? == "Bug"
+        assert type_of(change_ticket("BLD-1", r#""title":"Kept""#))? == "Bug"
+        assert type_of(change_ticket("BLD-1", r#""ticket_type":"epic""#))? == "Epic"
+        assert type_of(read_ticket("BLD-1"))? == "Epic"
+        let unknown = change_ticket("BLD-1", r#""title":"Lost","ticket_type":"Ghost""#)
+        assert refused(unknown)?
+        assert unknown.contains("ticket type Ghost does not exist")
+        assert read_ticket("BLD-1").contains("Kept")
+        assert type_of(read_ticket("BLD-1"))? == "Epic"
+        let refused_new = typed_ticket("BLD", "Ghost")
+        assert refused(refused_new)?
+        assert refused_new.contains("ticket type Ghost does not exist")
+        assert opened("BLD")? == "BLD-2"
+        assert type_of(change_ticket("BLD-2", r#""ticket_type":"Epic","project":"alpha","status":"Done""#))? == "Epic"
+        assert std.json.encode(ticket_page(r#"{"ticket_type":"EPIC"}"#)?.numbers) == r#"["BLD-1","BLD-2"]"#
+        assert call("list_tickets", r#"{"ticket_type":"Task"}"#).contains("\"ticket_type\":\"Task\"")
+        assert std.json.encode(ticket_page(r#"{"ticket_type":"Epic","team":"BLD","project":"alpha","status":"Done"}"#)?.numbers) == r#"["BLD-2"]"#
+        assert ticket_page(r#"{"ticket_type":"Epic","team":"OPS"}"#)?.rows == "[]"
+        assert ticket_page(r#"{"ticket_type":"Ghost"}"#)?.rows == "[]"
+        let blank = call("list_tickets", r#"{"ticket_type":""}"#)
+        assert refused(blank)?
+        assert blank.contains("a ticket type name must not be blank")
+        let too_long = call("list_tickets", "{\"ticket_type\":\"${repeated("x", 51)}\"}")
+        assert refused(too_long)?
+        assert too_long.contains("a ticket type name has at most 50 characters")
+        assert type_of(change_ticket("BLD-1", r#""ticket_type":"""#))? == ""
+        assert type_of(read_ticket("BLD-1"))? == ""
+        assert std.json.encode(ticket_page(r#"{"ticket_type":"Epic"}"#)?.numbers) == r#"["BLD-2"]"#
+    }
+}
+
+test "removing a ticket type in use is refused with its name and ticket count" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert type_of(typed_ticket("BLD", "Bug"))? == "Bug"
+        assert type_of(typed_ticket("BLD", "Bug"))? == "Bug"
+        let in_use = deleted_type("bug")
+        assert refused(in_use)?
+        assert in_use.contains("ticket type Bug is in use by 2 tickets")
+        assert std.json.encode(type_names()?) == r#"["Bug","Epic","Subtask","Task","Ticket"]"#
+        assert type_of(read_ticket("BLD-1"))? == "Bug"
+        assert type_of(read_ticket("BLD-2"))? == "Bug"
+        assert type_of(change_ticket("BLD-1", r#""ticket_type":"Task""#))? == "Task"
+        assert type_of(change_ticket("BLD-2", r#""ticket_type":"""#))? == ""
+        assert !refused(deleted_type("Bug"))?
+        assert std.json.encode(type_names()?) == r#"["Epic","Subtask","Task","Ticket"]"#
+    }
+}
