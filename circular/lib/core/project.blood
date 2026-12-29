@@ -1,0 +1,130 @@
+namespace circular.lib.core
+
+@derive(Eq, Show)
+pub struct ProjectKey {
+    priv slug: str
+}
+
+@derive(Eq, Show)
+pub struct ProjectName {
+    priv text: str
+}
+
+@derive(Eq, Show)
+pub struct ProjectDescription {
+    priv text: str
+}
+
+pub struct Project {
+    pub key: ProjectKey
+    pub name: ProjectName
+    pub description: ProjectDescription
+}
+
+@derive(Copy, Show)
+pub enum ProjectKeyError {
+    Malformed
+}
+
+@derive(Copy, Show)
+pub enum ProjectNameError {
+    Blank
+    TooLong
+}
+
+@derive(Copy, Show)
+pub enum ProjectDescriptionError {
+    TooLong
+}
+
+@derive(Show)
+pub enum CreateProjectError {
+    DuplicateKey { key: ProjectKey }
+}
+
+pub fn ProjectKey.parse(raw: str) -> ProjectKey fails { ProjectKeyError } {
+    if raw.len() < 2 || raw.len() > 50 {
+        fail ProjectKeyError.Malformed
+    }
+    let after_hyphen = true
+    for i in 0..raw.len() {
+        let byte = raw.byte(i)
+        if byte == '-' {
+            if after_hyphen {
+                fail ProjectKeyError.Malformed
+            }
+            after_hyphen = true
+        } else if std.text.is_ascii_alpha(byte) || std.text.is_ascii_digit(byte) {
+            after_hyphen = false
+        } else {
+            fail ProjectKeyError.Malformed
+        }
+    }
+    if after_hyphen {
+        fail ProjectKeyError.Malformed
+    }
+    ProjectKey { slug: std.text.ascii_lower_str(raw) }
+}
+
+pub fn ProjectKey.as_str(key: ProjectKey) -> view str {
+    key.slug
+}
+
+pub fn ProjectName.parse(raw: str) -> ProjectName fails { ProjectNameError } {
+    let text = raw.trim()
+    if text.is_empty() {
+        fail ProjectNameError.Blank
+    }
+    if code_points(text) > 100 {
+        fail ProjectNameError.TooLong
+    }
+    ProjectName { text }
+}
+
+pub fn ProjectName.as_str(name: ProjectName) -> view str {
+    name.text
+}
+
+pub fn ProjectDescription.parse(raw: str) -> ProjectDescription fails { ProjectDescriptionError } {
+    if code_points(raw) > 10000 {
+        fail ProjectDescriptionError.TooLong
+    }
+    ProjectDescription { text: raw.clone() }
+}
+
+pub fn ProjectDescription.as_str(description: ProjectDescription) -> view str {
+    description.text
+}
+
+pub fn Project.create(
+    move key: ProjectKey,
+    existing: [Project],
+    move name: ProjectName,
+    move description: ProjectDescription,
+) -> Project fails { CreateProjectError } {
+    if has_project(existing, key) {
+        fail CreateProjectError.DuplicateKey { key }
+    }
+    Project { key, name, description }
+}
+
+pub fn Project.update(
+    move project: Project,
+    move name: Option<ProjectName>,
+    move description: Option<ProjectDescription>,
+) -> Project {
+    Project {
+        key: project.key,
+        name: name ?? project.name,
+        description: description ?? project.description,
+    }
+}
+
+priv fn has_project(projects: [Project], key: ProjectKey) -> bool {
+    for project in projects {
+        if project.key == key {
+            return true
+        }
+    }
+    false
+}

@@ -30,6 +30,13 @@ pub struct Ticket {
     pub title: TicketTitle
     pub description: TicketDescription
     pub status: TicketStatus
+    pub project: Option<ProjectKey>
+}
+
+pub enum ProjectChange {
+    Keep
+    Clear
+    Set { key: ProjectKey }
 }
 
 @derive(Copy, Show)
@@ -57,6 +64,12 @@ pub enum TicketStatusError {
 pub enum CreateTicketError {
     UnknownTeam { key: TeamKey }
     NumbersExhausted { key: TeamKey }
+    UnknownProject { key: ProjectKey }
+}
+
+@derive(Show)
+pub enum UpdateTicketError {
+    UnknownProject { key: ProjectKey }
 }
 
 pub fn TicketTitle.parse(raw: str) -> TicketTitle fails { TicketTitleError } {
@@ -149,6 +162,8 @@ pub fn Ticket.create(
     last_seq: u64,
     move title: TicketTitle,
     move description: TicketDescription,
+    move project: Option<ProjectKey>,
+    projects: [Project],
 ) -> Ticket fails { CreateTicketError } {
     if !has_team(existing, team) {
         fail CreateTicketError.UnknownTeam { key: team }
@@ -156,8 +171,13 @@ pub fn Ticket.create(
     if last_seq == std.u64.MAX {
         fail CreateTicketError.NumbersExhausted { key: team }
     }
+    if project is .Some(key) {
+        if !has_project(projects, key) {
+            fail CreateTicketError.UnknownProject { key: key.clone() }
+        }
+    }
     let number = TicketNumber { team, seq: last_seq + 1 }
-    Ticket { number, title, description, status: .Backlog }
+    Ticket { number, title, description, status: .Backlog, project }
 }
 
 pub fn Ticket.update(
@@ -165,12 +185,25 @@ pub fn Ticket.update(
     move title: Option<TicketTitle>,
     move description: Option<TicketDescription>,
     status: Option<TicketStatus>,
-) -> Ticket {
+    move project: ProjectChange,
+    projects: [Project],
+) -> Ticket fails { UpdateTicketError } {
+    let assigned: Option<ProjectKey> = match move project {
+        .Keep => ticket.project,
+        .Clear => .None,
+        .Set { key } => {
+            if !has_project(projects, key) {
+                fail UpdateTicketError.UnknownProject { key }
+            }
+            .Some(key)
+        }
+    }
     Ticket {
         number: ticket.number,
         title: title ?? ticket.title,
         description: description ?? ticket.description,
         status: status ?? ticket.status,
+        project: assigned,
     }
 }
 

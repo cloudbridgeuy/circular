@@ -538,3 +538,185 @@ test "a team's ticket is created, read, changed and found by listing its team an
         assert done.after.is_none()
     }
 }
+
+@derive(std.Json)
+priv struct ShownProject {
+    key: str
+    name: str
+    description: str
+}
+
+@derive(std.Json)
+priv struct ListedProject {
+    key: str
+    name: str
+}
+
+priv struct ProjectPage {
+    keys: Vec<str>
+    rows: str
+    after: Option<str>
+}
+
+priv fn shown_project(reply: str) -> str fails { std.json.Bad } {
+    let content = std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?
+    std.json.encode(content.decode<ShownProject>()?)
+}
+
+priv fn read_project(key: str) -> str needs { Db } {
+    call("get_project", "{\"key\":\"$key\"}")
+}
+
+priv fn project_as(key: str, name: str, description: str) -> str {
+    "{\"key\":\"$key\",\"name\":\"$name\",\"description\":\"$description\"}"
+}
+
+priv fn project_page(arguments: str) -> ProjectPage needs { Db } fails { std.json.Bad } {
+    let reply = call("list_projects", arguments)
+    assert !refused(reply)?
+    assert !reply.contains("description")
+    let content = std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?
+    let projects = content.field("projects")?.decode<Vec<ListedProject>>()?
+    ProjectPage {
+        keys: [project.key.clone() for project in projects],
+        rows: std.json.encode(projects),
+        after: content.opt_str("after")?,
+    }
+}
+
+priv fn started_project(key: str) -> bool needs { Db } fails { std.json.Bad } {
+    !refused(call("create_project", "{\"key\":\"$key\",\"name\":\"Project\"}"))?
+}
+
+priv fn project_of(reply: str) -> str fails { std.json.Bad } {
+    assert !refused(reply)?
+    let content = std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?
+    content.opt_str("project")? ?? ""
+}
+
+test "an agent creates, reads, edits and lists projects" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+        assert project_page("{}")?.rows == "[]"
+        let reply = call("create_project", r#"{"key":"Circular","name":"  Circular ","description":"Tickets."}"#)
+        assert !refused(reply)?
+        assert shown_project(reply)? == project_as("circular", "Circular", "Tickets.")
+        assert shown_project(read_project("CIRCULAR"))? == project_as("circular", "Circular", "Tickets.")
+        assert started_project("auth-v2")?
+        assert shown_project(read_project("auth-v2"))? == project_as("auth-v2", "Project", "")
+        assert !refused(call("update_project", r#"{"key":"circular","name":" Ring "}"#))?
+        assert shown_project(read_project("circular"))? == project_as("circular", "Ring", "Tickets.")
+        assert !refused(call("update_project", r#"{"key":"circular","description":"Agents."}"#))?
+        assert shown_project(read_project("circular"))? == project_as("circular", "Ring", "Agents.")
+        assert !refused(call("update_project", r#"{"key":"circular","description":""}"#))?
+        assert shown_project(read_project("circular"))? == project_as("circular", "Ring", "")
+        let blank = call("update_project", r#"{"key":"circular","name":"   ","description":"Lost"}"#)
+        assert refused(blank)?
+        assert blank.contains("a project name must not be blank")
+        let duplicate = call("create_project", r#"{"key":"CIRCULAR","name":"Impostor"}"#)
+        assert refused(duplicate)?
+        assert duplicate.contains("project key circular is already in use")
+        assert shown_project(read_project("circular"))? == project_as("circular", "Ring", "")
+        for key in ["", "a", "-ab", "ab-", "a--b", "a_b", "a b", "ñb", repeated("a", 51)] {
+            let malformed = call("create_project", "{\"key\":\"$key\",\"name\":\"Bad\"}")
+            assert refused(malformed)?
+            assert malformed.contains("a project key is 2 to 50 lowercase letters, digits and single hyphens")
+        }
+        for unknown in [read_project("ghost"), call("update_project", r#"{"key":"ghost","name":"Ghost"}"#)] {
+            assert refused(unknown)?
+            assert unknown.contains("project ghost does not exist")
+        }
+        let description = repeated("x", 10000)
+        let expected: Vec<str> = ["auth-v2", "circular"]
+        for index in 100..198 {
+            let key = "p-$index"
+            assert !refused(call("create_project", "{\"key\":\"$key\",\"name\":\"Project\",\"description\":\"$description\"}"))?
+            expected.push(key.clone())
+        }
+        let first = project_page("{}")?
+        assert first.keys.len() == 50
+        assert first.after.is_some()
+        let second = project_page(after_arguments(first.after ?? ""))?
+        assert second.keys.len() == 50
+        assert second.after.is_none()
+        let reached = first.keys.clone()
+        for key in second.keys {
+            reached.push(key.clone())
+        }
+        assert std.json.encode(reached) == std.json.encode(expected)
+        for arguments in [r#"{"after":""}"#, r#"{"after":"-x"}"#, r#"{"after":5}"#] {
+            let refusal_reply = call("list_projects", arguments)
+            assert refused(refusal_reply)?
+            assert refusal_reply.contains("after")
+        }
+    }
+}
+
+test "a ticket is added to a project, moved to another and removed" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert started_project("alpha")?
+        assert started_project("beta")?
+        assert project_of(call("create_ticket", r#"{"team":"BLD","title":"Fix it","project":"Alpha"}"#))? == "alpha"
+        assert project_of(read_ticket("BLD-1"))? == "alpha"
+        assert opened("BLD")? == "BLD-2"
+        assert project_of(read_ticket("BLD-2"))? == ""
+        assert project_of(change_ticket("BLD-2", r#""project":"alpha""#))? == "alpha"
+        assert project_of(read_ticket("BLD-2"))? == "alpha"
+        assert project_of(change_ticket("BLD-1", r#""title":"Kept""#))? == "alpha"
+        assert project_of(change_ticket("BLD-1", r#""project":"beta""#))? == "beta"
+        assert project_of(read_ticket("BLD-1"))? == "beta"
+        let missing = change_ticket("BLD-1", r#""title":"Lost","project":"ghost""#)
+        assert refused(missing)?
+        assert missing.contains("project ghost does not exist")
+        let kept = read_ticket("BLD-1")
+        assert project_of(kept)? == "beta"
+        assert kept.contains("Kept")
+        let homeless = call("create_ticket", r#"{"team":"BLD","title":"Fix it","project":"ghost"}"#)
+        assert refused(homeless)?
+        assert homeless.contains("project ghost does not exist")
+        assert opened("BLD")? == "BLD-3"
+        assert project_of(change_ticket("BLD-1", r#""project":"""#))? == ""
+        assert project_of(read_ticket("BLD-1"))? == ""
+        assert project_of(read_ticket("BLD-2"))? == "alpha"
+    }
+}
+
+test "tickets can be filtered by project" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        for key in ["alpha", "beta", "idle"] {
+            assert started_project(key)?
+        }
+        for team in ["BLD", "OPS"] {
+            let count: u64 = if team == "BLD" { 51 } else { 2 }
+            for _ in 0..count {
+                assert project_of(call("create_ticket", "{\"team\":\"$team\",\"title\":\"Fix it\",\"project\":\"alpha\"}"))? == "alpha"
+            }
+        }
+        assert project_of(call("create_ticket", r#"{"team":"BLD","title":"Fix it","project":"beta"}"#))? == "beta"
+        assert opened("BLD")? == "BLD-53"
+        assert !refused(change_ticket("BLD-1", r#""status":"Done""#))?
+        let pages = every_page(r#""project":"Alpha""#, 53)?
+        assert pages.len() == 2
+        assert std.json.encode(pages[0].numbers.clone()) == std.json.encode(numbered("BLD", 1, 50))
+        assert std.json.encode(pages[1].numbers.clone()) == r#"["BLD-51","OPS-1","OPS-2"]"#
+        assert call("list_tickets", r#"{"project":"beta"}"#).contains("\"project\":\"beta\"")
+        assert std.json.encode(ticket_page(r#"{"project":"beta"}"#)?.numbers) == r#"["BLD-52"]"#
+        assert std.json.encode(ticket_page(r#"{"project":"alpha","team":"OPS"}"#)?.numbers) == r#"["OPS-1","OPS-2"]"#
+        assert std.json.encode(ticket_page(r#"{"project":"alpha","status":"Done"}"#)?.numbers) == r#"["BLD-1"]"#
+        let backlog = every_page(r#""project":"alpha","team":"BLD","status":"Backlog""#, 50)?
+        assert backlog.len() == 1
+        assert std.json.encode(backlog[0].numbers.clone()) == std.json.encode(numbered("BLD", 2, 51))
+        for arguments in [r#"{"project":"idle"}"#, r#"{"project":"ghost"}"#] {
+            let empty = ticket_page(arguments)?
+            assert empty.rows == "[]"
+            assert empty.after.is_none()
+        }
+        for arguments in [r#"{"project":""}"#, r#"{"project":"a_b"}"#] {
+            let reply = call("list_tickets", arguments)
+            assert refused(reply)?
+            assert reply.contains("a project key is 2 to 50 lowercase letters, digits and single hyphens")
+        }
+    }
+}

@@ -1,0 +1,233 @@
+namespace circular.mcp
+
+@derive(std.Json)
+priv struct NewProject {
+    key: str
+    name: str
+    description: Option<str>
+}
+
+@derive(std.Json)
+priv struct ProjectQuery {
+    key: str
+}
+
+@derive(std.Json)
+priv struct ProjectChanges {
+    key: str
+    name: Option<str>
+    description: Option<str>
+}
+
+@derive(std.Json)
+priv struct ProjectRecord {
+    key: str
+    name: str
+    description: str
+}
+
+@derive(std.Json)
+priv struct ProjectSummary {
+    key: str
+    name: str
+}
+
+@derive(std.Json)
+priv struct ProjectList {
+    projects: Vec<ProjectSummary>
+    @std.Json(omit_empty)
+    after: Option<str>
+}
+
+priv struct UnknownProject {
+    key: circular.lib.core.ProjectKey
+}
+
+priv fn run_project_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
+    try {
+        match call.name {
+            "create_project" => create_project(call)?,
+            "update_project" => update_project(call)?,
+            "list_projects" => list_projects(call)?,
+            _ => get_project(call)?,
+        }
+    } catch {
+        circular.lib.core.ProjectKeyError.Malformed => refusal("a project key is 2 to 50 lowercase letters, digits and single hyphens"),
+        circular.lib.core.ProjectNameError.Blank => refusal("a project name must not be blank"),
+        circular.lib.core.ProjectNameError.TooLong => refusal("a project name has at most 100 characters"),
+        circular.lib.core.ProjectDescriptionError.TooLong => refusal("a project description has at most 10000 characters"),
+        circular.lib.core.CreateProjectError.DuplicateKey { key } => refusal("project key ${circular.lib.core.ProjectKey.as_str(key)} is already in use"),
+        UnknownProject { key } => refusal("project ${circular.lib.core.ProjectKey.as_str(key)} does not exist"),
+        InvalidAfter { .. } => refusal("list_projects: after must be the after value of a previous reply"),
+        StorageError.Failed => refusal("storage failed"),
+        StorageError.TooLarge => refusal("the stored projects are too large to read"),
+        StorageError.Unreadable => refusal("the stored projects are unreadable"),
+        std.json.Bad { .. } => refusal("create_project needs a string key and a string name, get_project needs a string key, update_project needs a string key and string changes"),
+        mcp.Error { .. } => refusal("the result could not be encoded"),
+    }
+}
+
+priv fn create_project(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.ProjectKeyError,
+    circular.lib.core.ProjectNameError,
+    circular.lib.core.ProjectDescriptionError,
+    circular.lib.core.CreateProjectError,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<NewProject>()?
+    let key = circular.lib.core.ProjectKey.parse(arguments.key)?
+    let name = circular.lib.core.ProjectName.parse(arguments.name)?
+    let description = circular.lib.core.ProjectDescription.parse(arguments.description.clone() ?? "")?
+    ensure_project_schema()?
+    let holders = known_projects(key)?
+    let project = circular.lib.core.Project.create(move key, holders, move name, move description)?
+    let record = project_record(project)
+    let _ = Db.run(
+        "INSERT INTO projects (key, name, description) VALUES (?, ?, ?)",
+        [record.key.clone(), record.name.clone(), record.description.clone()],
+    )?
+    mcp.Tool.Result.structured(record)?
+}
+
+priv fn get_project(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.ProjectKeyError,
+    UnknownProject,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<ProjectQuery>()?
+    let key = circular.lib.core.ProjectKey.parse(arguments.key)?
+    ensure_project_schema()?
+    let project = stored_project(move key)?
+    mcp.Tool.Result.structured(project_record(project))?
+}
+
+priv fn update_project(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.ProjectKeyError,
+    circular.lib.core.ProjectNameError,
+    circular.lib.core.ProjectDescriptionError,
+    UnknownProject,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<ProjectChanges>()?
+    let key = circular.lib.core.ProjectKey.parse(arguments.key)?
+    let name: Option<circular.lib.core.ProjectName> = if arguments.name is .Some(raw) {
+        .Some(circular.lib.core.ProjectName.parse(raw)?)
+    } else {
+        .None
+    }
+    let description: Option<circular.lib.core.ProjectDescription> = if arguments.description is .Some(raw) {
+        .Some(circular.lib.core.ProjectDescription.parse(raw)?)
+    } else {
+        .None
+    }
+    ensure_project_schema()?
+    let stored = stored_project(move key)?
+    let project = circular.lib.core.Project.update(move stored, move name, move description)
+    let record = project_record(project)
+    let _ = Db.run(
+        "UPDATE projects SET name = ?, description = ? WHERE key = ?",
+        [record.name.clone(), record.description.clone(), record.key.clone()],
+    )?
+    mcp.Tool.Result.structured(record)?
+}
+
+priv fn list_projects(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails { InvalidAfter, StorageError, mcp.Error } {
+    let position = project_position(call.arguments_raw)?
+    ensure_project_schema()?
+    let rows = Db.run("SELECT key, name FROM projects WHERE key > ? ORDER BY key ASC LIMIT ${PAGE_SIZE + 1}", [position])?
+    let projects: Vec<ProjectSummary> = []
+    for row in rows {
+        let project = listed_project(row)?
+        projects.push(ProjectSummary {
+            key: circular.lib.core.ProjectKey.as_str(project.key).to_owned(),
+            name: circular.lib.core.ProjectName.as_str(project.name).to_owned(),
+        })
+    }
+    let after: Option<str> = .None
+    if projects.len() > PAGE_SIZE {
+        projects.truncate(PAGE_SIZE)
+        after = .Some(projects[PAGE_SIZE - 1].key.clone())
+    }
+    mcp.Tool.Result.structured(ProjectList { projects, after })?
+}
+
+priv fn project_position(arguments: str) -> str fails { InvalidAfter } {
+    try {
+        let json = std.bytes.of_str(arguments)
+        if std.json.Cursor.new(json).get_field("after")? is .Some(after) {
+            let key = circular.lib.core.ProjectKey.parse(after.as_str()?)?
+            circular.lib.core.ProjectKey.as_str(key).to_owned()
+        } else {
+            ""
+        }
+    } catch {
+        std.json.Bad { .. } => fail InvalidAfter {},
+        circular.lib.core.ProjectKeyError.Malformed => fail InvalidAfter {},
+    }
+}
+
+priv fn ensure_project_schema() needs { Db } fails { StorageError } {
+    let _ = Db.run("CREATE TABLE IF NOT EXISTS projects (key TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL)", [])?
+}
+
+priv fn known_projects(key: circular.lib.core.ProjectKey) -> Vec<circular.lib.core.Project> needs { Db } fails { StorageError } {
+    let rows = Db.run("SELECT key, name FROM projects WHERE key = ?", [circular.lib.core.ProjectKey.as_str(key).to_owned()])?
+    let projects: Vec<circular.lib.core.Project> = []
+    for row in rows {
+        projects.push(listed_project(row)?)
+    }
+    projects
+}
+
+priv fn listed_project(row: [str]) -> circular.lib.core.Project fails { StorageError } {
+    if row.len() != 2 {
+        fail StorageError.Unreadable
+    }
+    parsed_project(row[0], row[1], "")?
+}
+
+priv fn stored_project(move key: circular.lib.core.ProjectKey) -> circular.lib.core.Project needs { Db } fails {
+    UnknownProject,
+    StorageError,
+} {
+    let rows = Db.run(
+        "SELECT key, name, description FROM projects WHERE key = ?",
+        [circular.lib.core.ProjectKey.as_str(key).to_owned()],
+    )?
+    if rows.is_empty() {
+        fail UnknownProject { key }
+    }
+    if rows[0].len() != 3 {
+        fail StorageError.Unreadable
+    }
+    parsed_project(rows[0][0], rows[0][1], rows[0][2])?
+}
+
+priv fn parsed_project(key: str, name: str, description: str) -> circular.lib.core.Project fails { StorageError } {
+    try {
+        circular.lib.core.Project {
+            key: circular.lib.core.ProjectKey.parse(key)?,
+            name: circular.lib.core.ProjectName.parse(name)?,
+            description: circular.lib.core.ProjectDescription.parse(description)?,
+        }
+    } catch {
+        circular.lib.core.ProjectKeyError.Malformed => fail StorageError.Unreadable,
+        circular.lib.core.ProjectNameError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.ProjectNameError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.ProjectDescriptionError.TooLong => fail StorageError.Unreadable,
+    }
+}
+
+priv fn project_record(project: circular.lib.core.Project) -> ProjectRecord {
+    ProjectRecord {
+        key: circular.lib.core.ProjectKey.as_str(project.key).to_owned(),
+        name: circular.lib.core.ProjectName.as_str(project.name).to_owned(),
+        description: circular.lib.core.ProjectDescription.as_str(project.description).to_owned(),
+    }
+}

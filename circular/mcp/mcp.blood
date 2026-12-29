@@ -29,6 +29,8 @@ priv fn serve(request: [u8]) -> Vec<u8> needs { Db } fails { mcp.Error } {
             .CallTool(call) => {
                 let result = if call.name == "create_ticket" || call.name == "get_ticket" || call.name == "update_ticket" || call.name == "list_tickets" {
                     run_ticket_tool(call)
+                } else if call.name == "create_project" || call.name == "get_project" || call.name == "update_project" || call.name == "list_projects" {
+                    run_project_tool(call)
                 } else {
                     run_tool(call)
                 }
@@ -52,16 +54,28 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
         r#"{"type":"object","properties":{"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
     )?
     let create_ticket_schema = mcp.Schema.parse(
-        r#"{"type":"object","properties":{"team":{"type":"string","description":"the team key"},"title":{"type":"string"},"description":{"type":"string"}},"required":["team","title"]}"#,
+        r#"{"type":"object","properties":{"team":{"type":"string","description":"the team key"},"title":{"type":"string"},"description":{"type":"string"},"project":{"type":"string","description":"a project key"}},"required":["team","title"]}"#,
     )?
     let get_ticket_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"number":{"type":"string","description":"a ticket number such as BLD-1"}},"required":["number"]}"#,
     )?
     let update_ticket_schema = mcp.Schema.parse(
-        r#"{"type":"object","properties":{"number":{"type":"string","description":"a ticket number such as BLD-1"},"title":{"type":"string"},"description":{"type":"string"},"status":{"type":"string","enum":["Backlog","Todo","In Progress","Done","Canceled"]}},"required":["number"]}"#,
+        r#"{"type":"object","properties":{"number":{"type":"string","description":"a ticket number such as BLD-1"},"title":{"type":"string"},"description":{"type":"string"},"status":{"type":"string","enum":["Backlog","Todo","In Progress","Done","Canceled"]},"project":{"type":"string","description":"a project key, or an empty string to remove the ticket from its project"}},"required":["number"]}"#,
     )?
     let list_tickets_schema = mcp.Schema.parse(
-        r#"{"type":"object","properties":{"team":{"type":"string","description":"only tickets of this team key"},"status":{"type":"string","enum":["Backlog","Todo","In Progress","Done","Canceled"]},"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
+        r#"{"type":"object","properties":{"team":{"type":"string","description":"only tickets of this team key"},"project":{"type":"string","description":"only tickets of this project key"},"status":{"type":"string","enum":["Backlog","Todo","In Progress","Done","Canceled"]},"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
+    )?
+    let create_project_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"key":{"type":"string","description":"2 to 50 ASCII letters, digits and single hyphens"},"name":{"type":"string"},"description":{"type":"string"}},"required":["key","name"]}"#,
+    )?
+    let get_project_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"key":{"type":"string","description":"2 to 50 ASCII letters, digits and single hyphens"}},"required":["key"]}"#,
+    )?
+    let update_project_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"key":{"type":"string","description":"2 to 50 ASCII letters, digits and single hyphens"},"name":{"type":"string"},"description":{"type":"string"}},"required":["key"]}"#,
+    )?
+    let list_projects_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
     )?
     let catalog = mcp.Catalog.new(
         mcp.Catalog.Spec {
@@ -70,8 +84,12 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
                 mcp.Tool.new("list_teams", "List teams ordered by key, at most 50 per call.", move list_schema),
                 mcp.Tool.new("create_ticket", "Create a ticket in a team.", move create_ticket_schema),
                 mcp.Tool.new("get_ticket", "Read a ticket by its number.", move get_ticket_schema),
-                mcp.Tool.new("update_ticket", "Change the title, description or status of a ticket.", move update_ticket_schema),
+                mcp.Tool.new("update_ticket", "Change the title, description, status or project of a ticket.", move update_ticket_schema),
                 mcp.Tool.new("list_tickets", "List tickets ordered by team and number, at most 50 per call.", move list_tickets_schema),
+                mcp.Tool.new("create_project", "Create a project.", move create_project_schema),
+                mcp.Tool.new("get_project", "Read a project by its key.", move get_project_schema),
+                mcp.Tool.new("update_project", "Change the name or description of a project.", move update_project_schema),
+                mcp.Tool.new("list_projects", "List projects ordered by key, at most 50 per call.", move list_projects_schema),
             ],
         },
     )?
