@@ -52,6 +52,10 @@ const EXPECTED_TOOLS = {
   update_document: shape(['id'], ['title', 'body', 'append']),
   list_documents: shape([], ['project', 'ticket', 'after']),
   delete_document: shape(['id']),
+  add_comment: shape(['ticket', 'body']),
+  edit_comment: shape(['id', 'body']),
+  delete_comment: shape(['id']),
+  list_comments: shape(['ticket'], ['after']),
 };
 
 function expect(condition, message) {

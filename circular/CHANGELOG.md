@@ -4,6 +4,13 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-29
+
+### Added
+
+- Comments on tickets (`GUZ-2336`): `add_comment` adds a Markdown comment of 1 to 4000 characters to a `ticket`, `edit_comment` replaces the body of a comment and `delete_comment` removes it. `list_comments` lists the comments of a `ticket` oldest first, keyset-paged with `after`, at most 10 per call. Comments carry UTC `created_at` and, once edited, `updated_at` timestamps. A page with very large multi-byte or escaped bodies may return fewer than 10 comments with `after` set, to stay under the WASM reply buffer. This closes epic `GUZ-2334` (documents and comments).
+- Storage: new `comments` and `comment_seq` SQLite tables.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added
