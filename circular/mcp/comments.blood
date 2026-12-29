@@ -1,0 +1,273 @@
+namespace circular.mcp
+
+priv const COMMENT_PAGE_SIZE: u64 = 10
+priv const COMMENT_REPLY_BUDGET: u64 = 250000
+
+@derive(std.Json)
+priv struct NewComment {
+    ticket: str
+    body: str
+}
+
+@derive(std.Json)
+priv struct CommentChange {
+    id: str
+    body: str
+}
+
+@derive(std.Json)
+priv struct CommentReference {
+    id: str
+}
+
+@derive(std.Json)
+priv struct CommentFilter {
+    ticket: str
+    after: Option<str>
+}
+
+@derive(std.Json)
+priv struct CommentRecord {
+    id: str
+    ticket: str
+    body: str
+    created_at: str
+    @std.Json(omit_empty)
+    updated_at: Option<str>
+}
+
+@derive(std.Json)
+priv struct CommentList {
+    comments: Vec<CommentRecord>
+    @std.Json(omit_empty)
+    after: Option<str>
+}
+
+@derive(Copy, Show)
+priv struct InvalidCommentAfter {}
+
+@derive(Show)
+priv struct UnknownComment {
+    id: circular.lib.core.CommentId
+}
+
+priv fn run_comment_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
+    try {
+        match call.name {
+            "add_comment" => add_comment(call)?,
+            "edit_comment" => edit_comment(call)?,
+            "delete_comment" => delete_comment(call)?,
+            _ => list_comments(call)?,
+        }
+    } catch {
+        circular.lib.core.CommentIdError.Malformed => refusal("a comment ID looks like CMT-1"),
+        circular.lib.core.CommentBodyError.Blank => refusal("a comment body must not be blank"),
+        circular.lib.core.CommentBodyError.TooLong => refusal("a comment body has at most 4000 characters"),
+        circular.lib.core.CommentBodyError.ContainsNul => refusal("a comment body must not contain a NUL character"),
+        circular.lib.core.CommentTicketError.Unknown { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} does not exist"),
+        circular.lib.core.CommentCreateError.NumbersExhausted => refusal("there are no comment IDs left"),
+        circular.lib.core.TicketNumberError.Malformed => refusal("a ticket number looks like BLD-1"),
+        UnknownComment { id } => refusal("comment ${circular.lib.core.CommentId.to_str(id)} does not exist"),
+        InvalidCommentAfter { .. } => refusal("list_comments: after must be the after value of a previous reply"),
+        StorageError.Failed => refusal("storage failed"),
+        StorageError.TooLarge => refusal("the stored comments are too large to read"),
+        StorageError.Unreadable => refusal("the stored comments are unreadable"),
+        std.json.Bad { .. } => refusal("comment tools need string IDs, tickets, bodies and after values"),
+        mcp.Error { .. } => refusal("the result could not be encoded"),
+    }
+}
+
+priv fn add_comment(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TicketNumberError,
+    circular.lib.core.CommentBodyError,
+    circular.lib.core.CommentTicketError,
+    circular.lib.core.CommentCreateError,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<NewComment>()?
+    let ticket = circular.lib.core.TicketNumber.parse(arguments.ticket)?
+    let body = circular.lib.core.CommentBody.parse(arguments.body)?
+    let tickets = owning_tickets(circular.lib.core.DocumentOwner.Ticket { number: ticket.clone() })?
+    ensure_comment_schema()?
+    let last = last_comment_sequence()?
+    let created_at = current_timestamp()?
+    let comment = circular.lib.core.Comment.create(last, move ticket, move body, move created_at, tickets)?
+    let record = comment_record(comment)
+    let sequence = "${circular.lib.core.CommentId.seq(comment.id)}"
+    let _ = Db.run(
+        "INSERT INTO comments (seq, ticket, body, created_at, updated_at) VALUES (CAST(? AS INTEGER), ?, ?, ?, '')",
+        [sequence.clone(), record.ticket.clone(), record.body.clone(), record.created_at.clone()],
+    )?
+    let _ = Db.run(
+        "INSERT INTO comment_seq (scope, last) VALUES ('comments', ?) ON CONFLICT (scope) DO UPDATE SET last = excluded.last",
+        [sequence],
+    )?
+    mcp.Tool.Result.structured(record)?
+}
+
+priv fn edit_comment(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.CommentIdError,
+    circular.lib.core.CommentBodyError,
+    UnknownComment,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<CommentChange>()?
+    let id = circular.lib.core.CommentId.parse(arguments.id)?
+    let body = circular.lib.core.CommentBody.parse(arguments.body)?
+    ensure_comment_schema()?
+    let stored = stored_comment(move id)?
+    let updated_at = current_timestamp()?
+    let comment = circular.lib.core.Comment.edit(move stored, move body, move updated_at)
+    let record = comment_record(comment)
+    let _ = Db.run(
+        "UPDATE comments SET body = ?, updated_at = ? WHERE seq = CAST(? AS INTEGER)",
+        [record.body.clone(), record.updated_at.clone() ?? "", "${circular.lib.core.CommentId.seq(comment.id)}"],
+    )?
+    mcp.Tool.Result.structured(record)?
+}
+
+priv fn delete_comment(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.CommentIdError,
+    UnknownComment,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<CommentReference>()?
+    let id = circular.lib.core.CommentId.parse(arguments.id)?
+    ensure_comment_schema()?
+    let comment = stored_comment(move id)?
+    let _ = Db.run("DELETE FROM comments WHERE seq = CAST(? AS INTEGER)", ["${circular.lib.core.CommentId.seq(comment.id)}"])?
+    mcp.Tool.Result.structured(CommentReference { id: circular.lib.core.CommentId.to_str(comment.id) })?
+}
+
+priv fn list_comments(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TicketNumberError,
+    circular.lib.core.CommentTicketError,
+    InvalidCommentAfter,
+    UnknownComment,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<CommentFilter>()?
+    let ticket = circular.lib.core.TicketNumber.parse(arguments.ticket)?
+    let position: u64 = if arguments.after is .Some(raw) { comment_position(raw)? } else { 0 }
+    let tickets = owning_tickets(circular.lib.core.DocumentOwner.Ticket { number: ticket.clone() })?
+    circular.lib.core.Comment.require_ticket(ticket, tickets)?
+    ensure_comment_schema()?
+    let rows = Db.run(
+        "SELECT CAST(seq AS TEXT) FROM comments WHERE ticket = ? AND seq > CAST(? AS INTEGER) ORDER BY seq ASC LIMIT ${COMMENT_PAGE_SIZE + 1}",
+        [circular.lib.core.TicketNumber.to_str(ticket), "$position"],
+    )?
+    let comments: Vec<CommentRecord> = []
+    let after: Option<str> = .None
+    let spent: u64 = 0
+    for row in rows {
+        if row.len() != 1 {
+            fail StorageError.Unreadable
+        }
+        let record = comment_record(stored_comment(stored_comment_id(row[0])?)?)
+        let encoded = std.json.encode(record.clone())
+        spent += encoded.len() + std.json.encode(encoded).len()
+        if comments.len() == COMMENT_PAGE_SIZE || (!comments.is_empty() && spent > COMMENT_REPLY_BUDGET) {
+            after = .Some(comments[comments.len() - 1].id.clone())
+            break
+        }
+        comments.push(record)
+    }
+    mcp.Tool.Result.structured(CommentList { comments, after })?
+}
+
+priv fn comment_record(comment: circular.lib.core.Comment) -> CommentRecord {
+    CommentRecord {
+        id: circular.lib.core.CommentId.to_str(comment.id),
+        ticket: circular.lib.core.TicketNumber.to_str(comment.ticket),
+        body: circular.lib.core.CommentBody.as_str(comment.body).to_owned(),
+        created_at: circular.lib.core.CommentTimestamp.as_str(comment.created_at).to_owned(),
+        updated_at: if comment.updated_at is .Some(timestamp) {
+            .Some(circular.lib.core.CommentTimestamp.as_str(timestamp).to_owned())
+        } else {
+            .None
+        },
+    }
+}
+
+priv fn comment_position(raw: str) -> u64 fails { InvalidCommentAfter } {
+    try { circular.lib.core.CommentId.seq(circular.lib.core.CommentId.parse(raw)?) } catch {
+        circular.lib.core.CommentIdError.Malformed => fail InvalidCommentAfter {},
+    }
+}
+
+priv fn ensure_comment_schema() needs { Db } fails { StorageError } {
+    let _ = Db.run("CREATE TABLE IF NOT EXISTS comments (seq INTEGER PRIMARY KEY, ticket TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)", [])?
+    let _ = Db.run("CREATE TABLE IF NOT EXISTS comment_seq (scope TEXT PRIMARY KEY, last TEXT NOT NULL)", [])?
+}
+
+priv fn last_comment_sequence() -> u64 needs { Db } fails { StorageError } {
+    let rows = Db.run("SELECT last FROM comment_seq WHERE scope = 'comments'", [])?
+    if rows.is_empty() {
+        return 0
+    }
+    if rows[0].len() != 1 {
+        fail StorageError.Unreadable
+    }
+    stored_count(rows[0][0])?
+}
+
+priv fn current_timestamp() -> circular.lib.core.CommentTimestamp needs { Db } fails { StorageError } {
+    let rows = Db.run("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", [])?
+    if rows.len() != 1 || rows[0].len() != 1 {
+        fail StorageError.Unreadable
+    }
+    stored_timestamp(rows[0][0])?
+}
+
+priv fn stored_comment(move id: circular.lib.core.CommentId) -> circular.lib.core.Comment needs { Db } fails {
+    UnknownComment,
+    StorageError,
+} {
+    let rows = Db.run(
+        "SELECT ticket, body, created_at, updated_at FROM comments WHERE seq = CAST(? AS INTEGER)",
+        ["${circular.lib.core.CommentId.seq(id)}"],
+    )?
+    if rows.is_empty() {
+        fail UnknownComment { id }
+    }
+    if rows[0].len() != 4 {
+        fail StorageError.Unreadable
+    }
+    try {
+        circular.lib.core.Comment {
+            id,
+            ticket: circular.lib.core.TicketNumber.parse(rows[0][0])?,
+            body: circular.lib.core.CommentBody.parse(rows[0][1])?,
+            created_at: stored_timestamp(rows[0][2])?,
+            updated_at: if rows[0][3].is_empty() { .None } else { .Some(stored_timestamp(rows[0][3])?) },
+        }
+    } catch {
+        circular.lib.core.TicketNumberError.Malformed => fail StorageError.Unreadable,
+        circular.lib.core.CommentBodyError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.CommentBodyError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.CommentBodyError.ContainsNul => fail StorageError.Unreadable,
+        StorageError.Failed => fail StorageError.Failed,
+        StorageError.TooLarge => fail StorageError.TooLarge,
+        StorageError.Unreadable => fail StorageError.Unreadable,
+    }
+}
+
+priv fn stored_timestamp(text: str) -> circular.lib.core.CommentTimestamp fails { StorageError } {
+    try { circular.lib.core.CommentTimestamp.parse(text)? } catch {
+        circular.lib.core.CommentTimestampError.Malformed => fail StorageError.Unreadable,
+    }
+}
+
+priv fn stored_comment_id(sequence: str) -> circular.lib.core.CommentId fails { StorageError } {
+    try { circular.lib.core.CommentId.parse("CMT-$sequence")? } catch {
+        circular.lib.core.CommentIdError.Malformed => fail StorageError.Unreadable,
+    }
+}

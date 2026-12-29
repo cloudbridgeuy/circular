@@ -1270,3 +1270,185 @@ test "a document longer than 70000 characters is written in parts and read back 
         assert whole_body("DOC-1", ",\"limit\":7000")? == expected
     }
 }
+
+@derive(std.Json)
+priv struct CommentArguments {
+    @std.Json(omit_empty)
+    id: Option<str>
+    @std.Json(omit_empty)
+    ticket: Option<str>
+    body: str
+}
+
+@derive(std.Json)
+priv struct ShownComment {
+    id: str
+    ticket: str
+    body: str
+    created_at: str
+    @std.Json(omit_empty)
+    updated_at: Option<str>
+}
+
+priv struct CommentPage {
+    comments: Vec<ShownComment>
+    after: Option<str>
+}
+
+priv fn comment_addition(ticket: str, body: str) -> str {
+    std.json.encode(CommentArguments { id: .None, ticket: .Some(ticket.clone()), body: body.clone() })
+}
+
+priv fn comment_edit(id: str, body: str) -> str {
+    std.json.encode(CommentArguments { id: .Some(id.clone()), ticket: .None, body: body.clone() })
+}
+
+priv fn saved_comment(tool: str, arguments: str) -> str needs { Db } fails { std.json.Bad } {
+    let reply = call(tool, arguments)
+    assert !refused(reply)?
+    let bytes = std.bytes.of_str(reply)
+    std.json.encode(result_content(bytes)?.decode<ShownComment>()?)
+}
+
+priv fn comment_page(arguments: str) -> CommentPage needs { Db } fails { std.json.Bad } {
+    let reply = call("list_comments", arguments)
+    assert !refused(reply)?
+    let bytes = std.bytes.of_str(reply)
+    let content = result_content(bytes)?
+    CommentPage {
+        comments: content.field("comments")?.decode<Vec<ShownComment>>()?,
+        after: content.opt_str("after")?,
+    }
+}
+
+priv fn comment_rows(ticket: str) -> str needs { Db } fails { std.json.Bad } {
+    let page = comment_page("{\"ticket\":\"$ticket\"}")?
+    assert page.after.is_none()
+    std.json.encode(page.comments.clone())
+}
+
+priv fn two_digits(value: u64) -> str {
+    if value < 10 { "0$value" } else { "$value" }
+}
+
+test "an agent adds, edits, lists and deletes comments and invalid requests are refused" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert opened("BLD")? == "BLD-1"
+        assert opened("BLD")? == "BLD-2"
+        assert comment_rows("BLD-1")? == "[]"
+        let first = r#"{"id":"CMT-1","ticket":"BLD-1","body":"  First **note**\n","created_at":"1970-01-01T00:00:00Z"}"#
+        let second = r#"{"id":"CMT-2","ticket":"BLD-1","body":"Second","created_at":"1970-01-01T00:00:00Z"}"#
+        assert saved_comment("add_comment", comment_addition("bld-1", "  First **note**\n"))? == first
+        assert saved_comment("add_comment", comment_addition("BLD-1", "Second"))? == second
+        assert comment_rows("bld-1")? == "[$first,$second]"
+        std.sys.Clock.Test.advance(std.time.seconds(90))
+        let revised = r#"{"id":"CMT-1","ticket":"BLD-1","body":"Revised","created_at":"1970-01-01T00:00:00Z","updated_at":"1970-01-01T00:01:30Z"}"#
+        assert saved_comment("edit_comment", comment_edit("cmt-1", "Revised"))? == revised
+        assert comment_rows("BLD-1")? == "[$revised,$second]"
+        std.sys.Clock.Test.advance(std.time.seconds(30))
+        let again = r#"{"id":"CMT-1","ticket":"BLD-1","body":"Again","created_at":"1970-01-01T00:00:00Z","updated_at":"1970-01-01T00:02:00Z"}"#
+        assert saved_comment("edit_comment", comment_edit("CMT-1", "Again"))? == again
+        let blank = "a comment body must not be blank"
+        let long = "a comment body has at most 4000 characters"
+        let nul = "a comment body must not contain a NUL character"
+        for invalid in ["", " \n\t "] {
+            assert refused_with("add_comment", comment_addition("BLD-1", invalid), blank)?
+            assert refused_with("edit_comment", comment_edit("CMT-1", invalid), blank)?
+        }
+        let too_long = repeated("𝔅", 4001)
+        assert refused_with("add_comment", comment_addition("BLD-1", too_long), long)?
+        assert refused_with("edit_comment", comment_edit("CMT-1", too_long), long)?
+        assert refused_with("add_comment", r#"{"ticket":"BLD-1","body":"a\u0000b"}"#, nul)?
+        assert refused_with("edit_comment", r#"{"id":"CMT-1","body":"a\u0000b"}"#, nul)?
+        for tool in ["add_comment", "list_comments"] {
+            assert refused_with(tool, r#"{"ticket":"BLD-9","body":"Lost"}"#, "ticket BLD-9 does not exist")?
+            assert refused_with(tool, r#"{"ticket":"BLD","body":"Lost"}"#, "a ticket number looks like BLD-1")?
+        }
+        for tool in ["edit_comment", "delete_comment"] {
+            for id in ["", "CMT", "CMT-", "CMT-0", "CMT-x", "CMT-+1", "DOC-1", "CMT-18446744073709551616"] {
+                assert refused_with(tool, "{\"id\":\"$id\",\"body\":\"Lost\"}", "a comment ID looks like CMT-1")?
+            }
+            assert refused_with(tool, r#"{"id":"CMT-9","body":"Lost"}"#, "comment CMT-9 does not exist")?
+        }
+        for after in ["", "CMT", "DOC-1", "BLD-1"] {
+            assert refused_with("list_comments", "{\"ticket\":\"BLD-1\",\"after\":\"$after\"}", "list_comments: after must be the after value of a previous reply")?
+        }
+        assert comment_rows("BLD-1")? == "[$again,$second]"
+        let deleted = call("delete_comment", r#"{"id":"CMT-2"}"#)
+        assert !refused(deleted)?
+        assert deleted.contains(r#""structuredContent":{"id":"CMT-2"}"#)
+        for tool in ["edit_comment", "delete_comment"] {
+            assert refused_with(tool, r#"{"id":"CMT-2","body":"Lost"}"#, "comment CMT-2 does not exist")?
+        }
+        assert comment_rows("BLD-1")? == "[$again]"
+        let third = r#"{"id":"CMT-3","ticket":"BLD-1","body":"Third","created_at":"1970-01-01T00:02:00Z"}"#
+        assert saved_comment("add_comment", comment_addition("BLD-1", "Third"))? == third
+        let elsewhere = r#"{"id":"CMT-4","ticket":"BLD-2","body":"Elsewhere","created_at":"1970-01-01T00:02:00Z"}"#
+        assert saved_comment("add_comment", comment_addition("BLD-2", "Elsewhere"))? == elsewhere
+        assert comment_rows("BLD-1")? == "[$again,$third]"
+        assert comment_rows("BLD-2")? == "[$elsewhere]"
+    }
+}
+
+test "comments are listed in creation order with UTC timestamps, 10 per page, at full length" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+        assert created("BLD", "Builders")?
+        assert opened("BLD")? == "BLD-1"
+        assert opened("BLD")? == "BLD-2"
+        assert !refused(call("add_comment", comment_addition("BLD-2", "Elsewhere")))?
+        let expected: Vec<str> = []
+        for index in 1..=12 {
+            std.sys.Clock.Test.advance(std.time.seconds(61))
+            let body = repeated(if index % 2 == 0 { "𝔅" } else { "x" }, 4000)
+            let shown = std.json.encode(ShownComment {
+                id: "CMT-${index + 1}",
+                ticket: "BLD-1",
+                body: body.clone(),
+                created_at: "1970-01-01T00:${two_digits(index)}:${two_digits(index)}Z",
+                updated_at: .None,
+            })
+            assert saved_comment("add_comment", comment_addition("BLD-1", body))? == shown
+            expected.push(shown)
+        }
+        let first = comment_page(r#"{"ticket":"BLD-1"}"#)?
+        assert first.comments.len() == 10
+        assert (first.after.clone() ?? "") == "CMT-11"
+        let second = comment_page(r#"{"ticket":"BLD-1","after":"CMT-11"}"#)?
+        assert second.comments.len() == 2
+        assert second.after.is_none()
+        let reached: Vec<str> = []
+        for comment in first.comments {
+            reached.push(std.json.encode(comment.clone()))
+        }
+        for comment in second.comments {
+            reached.push(std.json.encode(comment.clone()))
+        }
+        assert std.json.encode(reached) == std.json.encode(expected)
+        assert !refused(call("delete_comment", r#"{"id":"CMT-11"}"#))?
+        let resumed = comment_page(r#"{"ticket":"BLD-1","after":"CMT-11"}"#)?
+        assert std.json.encode(resumed.comments.clone()) == std.json.encode(second.comments.clone())
+    }
+}
+
+test "a ticket carries its Markdown documents and its ordered, edited, timestamped comments" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+        assert created("BLD", "Builders")?
+        assert opened("BLD")? == "BLD-1"
+        let owner = r#""ticket":"BLD-1""#
+        assert drafted(owner, "Plan")? == "DOC-1"
+        assert !refused(call("update_document", r##"{"id":"DOC-1","body":"# Roof\n","append":true}"##))?
+        let question = r#"{"id":"CMT-1","ticket":"BLD-1","body":"See DOC-1. Which tiles?","created_at":"1970-01-01T00:00:00Z"}"#
+        assert saved_comment("add_comment", comment_addition("BLD-1", "See DOC-1. Which tiles?"))? == question
+        std.sys.Clock.Test.advance(std.time.seconds(3600))
+        assert !refused(call("update_document", r#"{"id":"DOC-1","body":"Slate.\n","append":true}"#))?
+        let answer = r#"{"id":"CMT-2","ticket":"BLD-1","body":"Slate, added to the plan.","created_at":"1970-01-01T01:00:00Z"}"#
+        assert saved_comment("add_comment", comment_addition("BLD-1", "Slate, added to the plan."))? == answer
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        let asked = r#"{"id":"CMT-1","ticket":"BLD-1","body":"See DOC-1. Which **tiles**?","created_at":"1970-01-01T00:00:00Z","updated_at":"1970-01-01T01:01:00Z"}"#
+        assert saved_comment("edit_comment", comment_edit("CMT-1", "See DOC-1. Which **tiles**?"))? == asked
+        assert comment_rows("BLD-1")? == "[$asked,$answer]"
+        assert whole_body("DOC-1", "")? == "# Roof\nSlate.\n"
+        assert document_page("{$owner}")?.rows == r#"[{"id":"DOC-1","title":"Plan","ticket":"BLD-1"}]"#
+    }
+}

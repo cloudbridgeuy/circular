@@ -1,0 +1,178 @@
+namespace circular.lib.core
+
+@derive(Eq, Show)
+pub struct CommentId {
+    priv seq: u64
+}
+
+@derive(Eq, Show)
+pub struct CommentBody {
+    priv text: str
+}
+
+@derive(Eq, Show)
+pub struct CommentTimestamp {
+    priv text: str
+}
+
+pub struct Comment {
+    pub id: CommentId
+    pub ticket: TicketNumber
+    pub body: CommentBody
+    pub created_at: CommentTimestamp
+    pub updated_at: Option<CommentTimestamp>
+}
+
+@derive(Copy, Show)
+pub enum CommentIdError {
+    Malformed
+}
+
+@derive(Copy, Show)
+pub enum CommentBodyError {
+    Blank
+    TooLong
+    ContainsNul
+}
+
+@derive(Copy, Show)
+pub enum CommentTimestampError {
+    Malformed
+}
+
+@derive(Show)
+pub enum CommentTicketError {
+    Unknown { number: TicketNumber }
+}
+
+@derive(Copy, Show)
+pub enum CommentCreateError {
+    NumbersExhausted
+}
+
+pub const COMMENT_BODY_LIMIT: u64 = 4000
+
+pub fn CommentId.parse(raw: str) -> CommentId fails { CommentIdError } {
+    let parts = raw.split("-")
+    if parts.len() != 2 || std.text.ascii_lower_str(parts[0]) != "cmt" {
+        fail CommentIdError.Malformed
+    }
+    for i in 0..parts[1].len() {
+        if !std.text.is_ascii_digit(parts[1].byte(i)) {
+            fail CommentIdError.Malformed
+        }
+    }
+    try {
+        let seq = std.num.parse_u64(parts[1])?
+        if seq == 0 {
+            fail CommentIdError.Malformed
+        }
+        CommentId { seq }
+    } catch {
+        CommentIdError.Malformed => fail CommentIdError.Malformed,
+        std.Malformed { .. } => fail CommentIdError.Malformed,
+        std.Overflow { .. } => fail CommentIdError.Malformed,
+    }
+}
+
+pub fn CommentId.seq(id: CommentId) -> u64 {
+    id.seq
+}
+
+pub fn CommentId.to_str(id: CommentId) -> str {
+    "CMT-${id.seq}"
+}
+
+pub fn CommentBody.parse(raw: str) -> CommentBody fails { CommentBodyError } {
+    for i in 0..raw.len() {
+        if raw.byte(i) == 0 {
+            fail CommentBodyError.ContainsNul
+        }
+    }
+    if raw.trim().is_empty() {
+        fail CommentBodyError.Blank
+    }
+    if code_points(raw) > COMMENT_BODY_LIMIT {
+        fail CommentBodyError.TooLong
+    }
+    CommentBody { text: raw.clone() }
+}
+
+pub fn CommentBody.as_str(body: CommentBody) -> view str {
+    body.text
+}
+
+pub fn CommentTimestamp.parse(raw: str) -> CommentTimestamp fails { CommentTimestampError } {
+    if raw.len() != 20 {
+        fail CommentTimestampError.Malformed
+    }
+    for i in 0..20 {
+        let expected = if i == 4 || i == 7 {
+            raw.byte(i) == '-'
+        } else if i == 10 {
+            raw.byte(i) == 'T'
+        } else if i == 13 || i == 16 {
+            raw.byte(i) == ':'
+        } else if i == 19 {
+            raw.byte(i) == 'Z'
+        } else {
+            std.text.is_ascii_digit(raw.byte(i))
+        }
+        if !expected {
+            fail CommentTimestampError.Malformed
+        }
+    }
+    try {
+        let _ = DueDate.parse(raw[0..10])?
+        let hour = std.num.parse_u64(raw[11..13])?
+        let minute = std.num.parse_u64(raw[14..16])?
+        let second = std.num.parse_u64(raw[17..19])?
+        if hour > 23 || minute > 59 || second > 59 {
+            fail CommentTimestampError.Malformed
+        }
+        CommentTimestamp { text: raw.clone() }
+    } catch {
+        CommentTimestampError.Malformed => fail CommentTimestampError.Malformed,
+        DueDateError.Invalid => fail CommentTimestampError.Malformed,
+        std.Malformed { .. } => fail CommentTimestampError.Malformed,
+        std.Overflow { .. } => fail CommentTimestampError.Malformed,
+    }
+}
+
+pub fn CommentTimestamp.as_str(timestamp: CommentTimestamp) -> view str {
+    timestamp.text
+}
+
+pub fn Comment.require_ticket(ticket: TicketNumber, tickets: [TicketNumber]) -> () fails { CommentTicketError } {
+    if !has_ticket(tickets, ticket) {
+        fail CommentTicketError.Unknown { number: ticket.clone() }
+    }
+}
+
+pub fn Comment.create(
+    last: u64,
+    move ticket: TicketNumber,
+    move body: CommentBody,
+    move created_at: CommentTimestamp,
+    tickets: [TicketNumber],
+) -> Comment fails { CommentTicketError, CommentCreateError } {
+    Comment.require_ticket(ticket, tickets)?
+    if last == std.u64.MAX {
+        fail CommentCreateError.NumbersExhausted
+    }
+    Comment { id: CommentId { seq: last + 1 }, ticket, body, created_at, updated_at: .None }
+}
+
+pub fn Comment.edit(
+    move comment: Comment,
+    move body: CommentBody,
+    move updated_at: CommentTimestamp,
+) -> Comment {
+    Comment {
+        id: comment.id,
+        ticket: comment.ticket,
+        body,
+        created_at: comment.created_at,
+        updated_at: .Some(updated_at),
+    }
+}

@@ -35,6 +35,8 @@ priv fn serve(request: [u8]) -> Vec<u8> needs { Db } fails { mcp.Error } {
                     run_ticket_type_tool(call)
                 } else if call.name == "create_document" || call.name == "get_document" || call.name == "update_document" || call.name == "list_documents" || call.name == "delete_document" {
                     run_document_tool(call)
+                } else if call.name == "add_comment" || call.name == "edit_comment" || call.name == "delete_comment" || call.name == "list_comments" {
+                    run_comment_tool(call)
                 } else {
                     run_tool(call)
                 }
@@ -108,6 +110,18 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
     let delete_document_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"id":{"type":"string","description":"a document ID such as DOC-1"}},"required":["id"]}"#,
     )?
+    let add_comment_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"ticket":{"type":"string","description":"a ticket number such as BLD-1"},"body":{"type":"string","description":"Markdown, 1 to 4000 characters"}},"required":["ticket","body"]}"#,
+    )?
+    let edit_comment_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"id":{"type":"string","description":"a comment ID such as CMT-1"},"body":{"type":"string","description":"Markdown, 1 to 4000 characters; replaces the body"}},"required":["id","body"]}"#,
+    )?
+    let delete_comment_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"id":{"type":"string","description":"a comment ID such as CMT-1"}},"required":["id"]}"#,
+    )?
+    let list_comments_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"ticket":{"type":"string","description":"a ticket number such as BLD-1"},"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}},"required":["ticket"]}"#,
+    )?
     let catalog = mcp.Catalog.new(
         mcp.Catalog.Spec {
             tools: [
@@ -130,6 +144,10 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
                 mcp.Tool.new("update_document", "Change the title of a document, or replace or append to its body.", move update_document_schema),
                 mcp.Tool.new("list_documents", "List the documents of a project or a ticket without their bodies, at most 50 per call.", move list_documents_schema),
                 mcp.Tool.new("delete_document", "Delete a document.", move delete_document_schema),
+                mcp.Tool.new("add_comment", "Add a Markdown comment to a ticket.", move add_comment_schema),
+                mcp.Tool.new("edit_comment", "Replace the body of a comment.", move edit_comment_schema),
+                mcp.Tool.new("delete_comment", "Delete a comment.", move delete_comment_schema),
+                mcp.Tool.new("list_comments", "List the comments of a ticket oldest first, at most 10 per call.", move list_comments_schema),
             ],
         },
     )?
