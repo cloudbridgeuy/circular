@@ -44,3 +44,24 @@ Cloudflare Access requires `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, and `OWNER_EMAIL`
 - Record every release in `CHANGELOG.md` with ticket IDs and user-facing and schema notes.
 - Create the annotated git tag `circular-v<semver>` and deploy to Cloudflare Workers only with explicit human approval.
 - Once a table is deployed to production, adding a column needs a SQLite migration (`ALTER TABLE`); `CREATE TABLE IF NOT EXISTS` alone does not change an existing table.
+
+## Post-deploy smoke test
+
+After each approved deploy, dispatch a lightweight `live-check` worker (`claude` `haiku`, or a lightweight `agy` model such as `gemini-4-helium` when available). It runs this from `circular/` at the deployed commit, reports the output and fixes nothing:
+
+```sh
+npm run test:smoke:live
+```
+
+It goes through the `mcptools` gateway upstream `circular`. Check the login first with `mcptools gateway status`; the person runs `mcptools gateway login circular` if it has expired. It checks:
+
+- `POST /mcp` without authentication returns 401.
+- `tools/list` has the expected tool names and parameters.
+- Warm-up, sequential and concurrent `list_teams` calls all succeed, with latency in ms. Tune with `--concurrency` and `--rounds`.
+- A temporary `Smoke-<timestamp>-<rand>` ticket type can be created, renamed, listed and deleted, and invalid input writes nothing. No teams, projects or tickets are created, because they cannot be deleted.
+
+The gateway does not expose the server version, so this run reports `VERSION NOT VERIFIED`. To verify it, add `--url https://circular.cloudbridge.uy/mcp --header "<Name>: <value>"` with a valid Access credential; never write the credential into the repository or a report.
+
+Cleanup runs in a `finally` block after any failed check, Ctrl-C or `SIGTERM`, and the run fails if a `Smoke-` type remains; delete it by the name printed. A killed process (`SIGKILL`) cannot clean up.
+
+For a local server, use `--url http://127.0.0.1:8787/mcp --local-bypass` with `LOCAL_ACCESS_BYPASS=1`. Add `--json` for JSON output.
