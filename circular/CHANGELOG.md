@@ -4,6 +4,15 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-29
+
+### Added
+
+- Ticket priority, due date and score (`GUZ-2328`): optional `priority` (`Urgent`, `High`, `Medium`, `Low`), `due_date` (a calendar-validated `YYYY-MM-DD` date) and `score` (`1..=100`) on `create_ticket` and `update_ticket`. On update, `""` clears the priority or due date and `0` clears the score.
+- Ticket filtering and sorting (`GUZ-2328`): `list_tickets` filters by `priority`, `due_before` and `due_after` (both inclusive), and `sort` orders by `number` (default), `priority` or `due_date`, with tickets lacking the value last. This closes epic `GUZ-2325`.
+- Storage: idempotent `ALTER TABLE tickets ADD COLUMN` SQLite migrations for `priority`, `due_date` and `score` on existing databases.
+- Post-deploy smoke test: `npm run test:smoke:live`.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added
