@@ -1,0 +1,121 @@
+namespace circular.lib.core
+
+pub struct GraphTicket {
+    pub number: TicketNumber
+    pub title: TicketTitle
+    pub status: TicketStatus
+    pub sub_tickets: Vec<TicketNumber>
+    pub blockers: Vec<TicketNumber>
+}
+
+pub struct CompletionStep {
+    pub ticket: GraphTicket
+    pub ready: bool
+}
+
+pub fn CompletionStep.order(root: TicketNumber, tickets: [GraphTicket]) -> Vec<CompletionStep> {
+    let required = required_tickets(root, tickets)
+    let numbers: Vec<TicketNumber> = [ticket.number.clone() for ticket in required]
+    let pending: Vec<u64> = [0 for _ in required]
+    let dependents: Vec<Vec<u64>> = [[] for _ in required]
+    for index in 0..required.len() {
+        for dependency in dependencies_of(required[index]) {
+            if position_of(numbers, dependency) is .Some(at) {
+                pending[index] += 1
+                dependents[at].push(index)
+            }
+        }
+    }
+    let available: Vec<u64> = []
+    for index in 0..required.len() {
+        if pending[index] == 0 {
+            available.push(index)
+        }
+    }
+    let steps: Vec<CompletionStep> = []
+    while !available.is_empty() {
+        let first: u64 = 0
+        for at in 1..available.len() {
+            if available[at] < available[first] {
+                first = at
+            }
+        }
+        let next = available[first]
+        available[first] = available[available.len() - 1]
+        let _ = available.pop() ?? next
+        steps.push(CompletionStep { ticket: required[next].clone(), ready: is_ready(required[next], required) })
+        for dependent in dependents[next] {
+            pending[dependent] -= 1
+            if pending[dependent] == 0 {
+                available.push(dependent)
+            }
+        }
+    }
+    steps
+}
+
+priv fn required_tickets(root: TicketNumber, tickets: [GraphTicket]) -> Vec<GraphTicket> {
+    let reached: Vec<TicketNumber> = [root.clone()]
+    let required: Vec<GraphTicket> = []
+    let next: u64 = 0
+    while next < reached.len() {
+        let number = reached[next].clone()
+        next += 1
+        for candidate in tickets {
+            if candidate.number == number {
+                let ticket = candidate.clone()
+                if ticket.status == .Canceled && number != root {
+                    ticket.sub_tickets = []
+                    ticket.blockers = []
+                }
+                for dependency in dependencies_of(ticket) {
+                    if !reached.contains(dependency) {
+                        reached.push(dependency.clone())
+                    }
+                }
+                required.push(move ticket)
+                break
+            }
+        }
+    }
+    required.sort_by_key(|ticket| (TeamKey.as_str(ticket.number.team).to_owned(), ticket.number.seq))
+    required
+}
+
+priv fn dependencies_of(ticket: GraphTicket) -> Vec<TicketNumber> {
+    let dependencies = ticket.sub_tickets.clone()
+    for blocker in ticket.blockers {
+        dependencies.push(blocker.clone())
+    }
+    dependencies
+}
+
+priv fn position_of(numbers: [TicketNumber], wanted: TicketNumber) -> Option<u64> {
+    for index in 0..numbers.len() {
+        if numbers[index] == wanted {
+            return .Some(index)
+        }
+    }
+    .None
+}
+
+priv fn is_ready(ticket: GraphTicket, required: [GraphTicket]) -> bool {
+    if is_settled(ticket.status) {
+        return false
+    }
+    for dependency in dependencies_of(ticket) {
+        for other in required {
+            if other.number == dependency && !is_settled(other.status) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn is_settled(status: TicketStatus) -> bool {
+    match status {
+        .Done | .Canceled => true,
+        .Backlog | .Todo | .InProgress => false,
+    }
+}

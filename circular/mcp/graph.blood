@@ -1,0 +1,176 @@
+namespace circular.mcp
+
+priv const GRAPH_PAGE_SIZE: u64 = 50
+priv const GRAPH_REPLY_BUDGET: u64 = 250000
+
+@derive(std.Json)
+priv struct GraphQuery {
+    ticket: str
+    after: Option<str>
+}
+
+@derive(std.Json)
+priv struct GraphEntry {
+    number: str
+    title: str
+    status: str
+    ready: bool
+    sub_tickets: Vec<str>
+    blockers: Vec<str>
+}
+
+@derive(std.Json)
+priv struct GraphList {
+    ticket: str
+    tickets: Vec<GraphEntry>
+    @std.Json(omit_empty)
+    after: Option<str>
+}
+
+@derive(Copy, Show)
+priv struct InvalidGraphAfter {}
+
+priv fn run_graph_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
+    try {
+        completion_graph(call)?
+    } catch {
+        circular.lib.core.TicketNumberError.Malformed => refusal("a ticket number looks like BLD-1"),
+        UnknownTicket { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} does not exist"),
+        InvalidGraphAfter { .. } => refusal("completion_graph: after must be the after value of a previous reply"),
+        StorageError.Failed => refusal("storage failed"),
+        StorageError.TooLarge => refusal("the stored data is too large to read"),
+        StorageError.Unreadable => refusal("the stored data is unreadable"),
+        std.json.Bad { .. } => refusal("completion_graph needs a string ticket and an optional string after"),
+        mcp.Error { .. } => refusal("the result could not be encoded"),
+    }
+}
+
+priv fn completion_graph(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TicketNumberError,
+    UnknownTicket,
+    InvalidGraphAfter,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<GraphQuery>()?
+    let root = circular.lib.core.TicketNumber.parse(arguments.ticket)?
+    let position: Option<circular.lib.core.TicketNumber> = if arguments.after is .Some(raw) {
+        .Some(graph_position(raw)?)
+    } else {
+        .None
+    }
+    ensure_ticket_schema()?
+    ensure_blocker_schema()?
+    let loaded = graph_tickets(root.clone())?
+    let steps = circular.lib.core.CompletionStep.order(root, loaded)
+    let start: u64 = if position is .Some(after) { following(steps, after)? } else { 0 }
+    let tickets: Vec<GraphEntry> = []
+    let after: Option<str> = .None
+    let spent: u64 = 0
+    for index in start..steps.len() {
+        let entry = graph_entry(steps[index])
+        let encoded = std.json.encode(entry.clone())
+        spent += encoded.len() + std.json.encode(encoded).len()
+        if tickets.len() == GRAPH_PAGE_SIZE || (!tickets.is_empty() && spent > GRAPH_REPLY_BUDGET) {
+            after = .Some(tickets[tickets.len() - 1].number.clone())
+            break
+        }
+        tickets.push(entry)
+    }
+    mcp.Tool.Result.structured(GraphList { ticket: circular.lib.core.TicketNumber.to_str(root), tickets, after })?
+}
+
+priv fn graph_position(raw: str) -> circular.lib.core.TicketNumber fails { InvalidGraphAfter } {
+    try { circular.lib.core.TicketNumber.parse(raw)? } catch {
+        circular.lib.core.TicketNumberError.Malformed => fail InvalidGraphAfter {},
+    }
+}
+
+priv fn following(
+    steps: [circular.lib.core.CompletionStep],
+    after: circular.lib.core.TicketNumber,
+) -> u64 fails { InvalidGraphAfter } {
+    for index in 0..steps.len() {
+        if steps[index].ticket.number == after {
+            return index + 1
+        }
+    }
+    fail InvalidGraphAfter {}
+}
+
+priv fn graph_tickets(root: circular.lib.core.TicketNumber) -> Vec<circular.lib.core.GraphTicket> needs { Db } fails {
+    UnknownTicket,
+    StorageError,
+} {
+    let reached: Vec<circular.lib.core.TicketNumber> = [root.clone()]
+    let loaded: Vec<circular.lib.core.GraphTicket> = []
+    let next: u64 = 0
+    while next < reached.len() {
+        let number = reached[next].clone()
+        next += 1
+        let text = circular.lib.core.TicketNumber.to_str(number)
+        let rows = Db.run("SELECT title, status FROM tickets WHERE number = ?", [text.clone()])?
+        if rows.is_empty() {
+            if number == root {
+                fail UnknownTicket { number }
+            }
+            fail StorageError.Unreadable
+        }
+        let ticket = stored_graph_ticket(move number, rows[0])?
+        if ticket.status != .Canceled || ticket.number == root {
+            ticket.sub_tickets = graph_links("SELECT number FROM tickets WHERE parent = ? ORDER BY team ASC, seq ASC", text.clone())?
+            ticket.blockers = graph_links(
+                "SELECT t.number FROM ticket_blockers b JOIN tickets t ON t.number = b.blocker WHERE b.ticket = ? ORDER BY t.team ASC, t.seq ASC",
+                text,
+            )?
+        }
+        for links in [ticket.sub_tickets.clone(), ticket.blockers.clone()] {
+            for link in links {
+                if !reached.contains(link) {
+                    reached.push(link.clone())
+                }
+            }
+        }
+        loaded.push(move ticket)
+    }
+    loaded
+}
+
+priv fn stored_graph_ticket(move number: circular.lib.core.TicketNumber, row: [str]) -> circular.lib.core.GraphTicket fails { StorageError } {
+    if row.len() != 2 {
+        fail StorageError.Unreadable
+    }
+    try {
+        circular.lib.core.GraphTicket {
+            number,
+            title: circular.lib.core.TicketTitle.parse(row[0])?,
+            status: circular.lib.core.TicketStatus.parse(row[1])?,
+            sub_tickets: [],
+            blockers: [],
+        }
+    } catch {
+        circular.lib.core.TicketTitleError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.TicketTitleError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.TicketStatusError.Unknown => fail StorageError.Unreadable,
+    }
+}
+
+priv fn graph_links(statement: str, ticket: str) -> Vec<circular.lib.core.TicketNumber> needs { Db } fails { StorageError } {
+    let links: Vec<circular.lib.core.TicketNumber> = []
+    for number in linked_numbers(statement.clone(), ticket.clone())? {
+        links.push(parsed_number(number)?)
+    }
+    links
+}
+
+priv fn graph_entry(step: circular.lib.core.CompletionStep) -> GraphEntry {
+    GraphEntry {
+        number: circular.lib.core.TicketNumber.to_str(step.ticket.number),
+        title: circular.lib.core.TicketTitle.as_str(step.ticket.title).to_owned(),
+        status: circular.lib.core.TicketStatus.to_str(step.ticket.status),
+        ready: step.ready,
+        sub_tickets: [circular.lib.core.TicketNumber.to_str(number) for number in step.ticket.sub_tickets],
+        blockers: [circular.lib.core.TicketNumber.to_str(number) for number in step.ticket.blockers],
+    }
+}

@@ -1676,3 +1676,172 @@ test "a cycle through both blockers and sub-tickets is refused from either side 
         assert blockers_are("BLD-6", r#"["BLD-7"]"#, r#"["BLD-5"]"#)
     }
 }
+
+@derive(std.Json)
+priv struct GraphRow {
+    number: str
+    title: str
+    status: str
+    ready: bool
+    sub_tickets: Vec<str>
+    blockers: Vec<str>
+}
+
+priv struct GraphPage {
+    ticket: str
+    rows: Vec<GraphRow>
+    after: Option<str>
+}
+
+priv fn graph_page(arguments: str) -> GraphPage needs { Db } fails { std.json.Bad } {
+    let reply = call("completion_graph", arguments)
+    assert !refused(reply)?
+    let content = std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?
+    GraphPage {
+        ticket: content.field("ticket")?.as_str()?,
+        rows: content.field("tickets")?.decode<Vec<GraphRow>>()?,
+        after: content.opt_str("after")?,
+    }
+}
+
+priv fn graph_of(ticket: str) -> str needs { Db } fails { std.json.Bad } {
+    let page = graph_page("{\"ticket\":\"$ticket\"}")?
+    assert page.after.is_none()
+    std.json.encode(page.rows.clone())
+}
+
+priv fn step(number: str, status: str, ready: bool, sub_tickets: str, blockers: str) -> str {
+    "{\"number\":\"$number\",\"title\":\"Fix it\",\"status\":\"$status\",\"ready\":$ready,\"sub_tickets\":$sub_tickets,\"blockers\":$blockers}"
+}
+
+priv fn moved(number: str, status: str) -> bool needs { Db } fails { std.json.Bad } {
+    !refused(change_ticket(number, "\"status\":\"$status\""))?
+}
+
+test "a completion graph lists each ticket once, prerequisites first, and marks what is ready" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        assert opened("BLD")? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-1"))? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-1"))? == "BLD-1"
+        assert parent_of(child_of("OPS", "BLD-1"))? == "BLD-1"
+        for index in 4..=10 {
+            assert opened("BLD")? == "BLD-$index"
+        }
+        assert linked("add_blocker", "BLD-1", "OPS-1")
+        assert linked("add_blocker", "BLD-2", "BLD-4")
+        assert linked("add_blocker", "BLD-3", "BLD-10")
+        assert linked("add_blocker", "BLD-3", "BLD-4")
+        assert linked("add_blocker", "OPS-1", "BLD-5")
+        assert linked("add_blocker", "BLD-6", "BLD-1")
+        assert moved("BLD-4", "Done")?
+        assert moved("BLD-5", "Done")?
+        assert moved("BLD-10", "In Progress")?
+        assert moved("OPS-1", "Todo")?
+
+        let expected: Vec<str> = [
+            step("BLD-4", "Done", false, "[]", "[]"),
+            step("BLD-2", "Backlog", true, "[]", r#"["BLD-4"]"#),
+            step("BLD-5", "Done", false, "[]", "[]"),
+            step("BLD-10", "In Progress", true, "[]", "[]"),
+            step("BLD-3", "Backlog", false, "[]", r#"["BLD-4","BLD-10"]"#),
+            step("OPS-1", "Todo", true, "[]", r#"["BLD-5"]"#),
+            step("BLD-1", "Backlog", false, r#"["BLD-2","BLD-3","OPS-1"]"#, r#"["OPS-1"]"#),
+        ]
+        assert graph_of("BLD-1")? == "[${std.text.join(expected, ",")}]"
+        assert graph_page(r#"{"ticket":"bld-1"}"#)?.ticket == "BLD-1"
+        let rest = graph_page(r#"{"ticket":"BLD-1","after":"BLD-10"}"#)?
+        assert [row.number.clone() for row in rest.rows].len() == 3
+        assert rest.rows[0].number == "BLD-3"
+        assert rest.after.is_none()
+
+        for ticket in ["", "BLD", "BLD-0", "BLD-x"] {
+            assert refused_with("completion_graph", "{\"ticket\":\"$ticket\"}", "a ticket number looks like BLD-1")?
+        }
+        for ticket in ["BLD-99", "WEB-1"] {
+            assert refused_with("completion_graph", "{\"ticket\":\"$ticket\"}", "ticket $ticket does not exist")?
+        }
+        for after in ["", "BLD", "BLD-6", "BLD-99"] {
+            assert refused_with("completion_graph", "{\"ticket\":\"BLD-1\",\"after\":\"$after\"}", "completion_graph: after must be the after value of a previous reply")?
+        }
+        for arguments in ["{}", r#"{"ticket":1}"#, r#"{"ticket":"BLD-1","after":1}"#] {
+            assert refused_with("completion_graph", arguments, "completion_graph needs a string ticket and an optional string after")?
+        }
+    }
+}
+
+test "a canceled ticket holds nothing up and its own open work is left out of the graph" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert opened("BLD")? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-1"))? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-2"))? == "BLD-2"
+        assert opened("BLD")? == "BLD-4"
+        assert opened("BLD")? == "BLD-5"
+        assert linked("add_blocker", "BLD-2", "BLD-4")
+        assert linked("add_blocker", "BLD-1", "BLD-5")
+        assert moved("BLD-2", "Canceled")?
+        assert moved("BLD-5", "Canceled")?
+
+        let dropped = step("BLD-2", "Canceled", false, "[]", "[]")
+        let abandoned = step("BLD-5", "Canceled", false, "[]", "[]")
+        let clear = step("BLD-1", "Backlog", true, r#"["BLD-2"]"#, r#"["BLD-5"]"#)
+        assert graph_of("BLD-1")? == "[$dropped,$abandoned,$clear]"
+
+        let needed = step("BLD-4", "Backlog", true, "[]", "[]")
+        let below = step("BLD-3", "Backlog", true, "[]", "[]")
+        let asked = step("BLD-2", "Canceled", false, r#"["BLD-3"]"#, r#"["BLD-4"]"#)
+        assert graph_of("BLD-2")? == "[$below,$needed,$asked]"
+
+        assert linked("add_blocker", "BLD-1", "BLD-4")
+        let held = step("BLD-1", "Backlog", false, r#"["BLD-2"]"#, r#"["BLD-4","BLD-5"]"#)
+        assert graph_of("BLD-1")? == "[$dropped,$needed,$abandoned,$held]"
+    }
+}
+
+test "a completion graph of 130 tickets is read in full across pages in bounded reads" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+        assert created("BLD", "Builders")?
+        let title = repeated("𝔅", 200)
+        assert ticket_number(call("create_ticket", "{\"team\":\"BLD\",\"title\":\"$title\"}"))? == "BLD-1"
+        for index in 2..=130 {
+            let above = index - 1
+            assert ticket_number(call("create_ticket", "{\"team\":\"BLD\",\"title\":\"$title\",\"parent\":\"BLD-$above\"}"))? == "BLD-$index"
+            if index > 2 {
+                assert linked("add_blocker", "BLD-${index - 2}", "BLD-$index")
+            }
+        }
+        let everything = try Db.run("SELECT number, title, status FROM tickets", [])
+        assert everything is .Err(.TooLarge)
+
+        let expected: Vec<str> = []
+        for offset in 0..130 {
+            let index = 130 - offset
+            expected.push(
+                std.json.encode(GraphRow {
+                    number: "BLD-$index",
+                    title: title.clone(),
+                    status: "Backlog",
+                    ready: index == 130,
+                    sub_tickets: if index < 130 { ["BLD-${index + 1}"] } else { [] },
+                    blockers: if index < 129 { ["BLD-${index + 2}"] } else { [] },
+                }),
+            )
+        }
+        let reached: Vec<str> = []
+        let arguments = r#"{"ticket":"BLD-1"}"#
+        loop {
+            let page = graph_page(arguments)?
+            assert page.rows.len() > 0 && page.rows.len() <= 50
+            for row in page.rows {
+                reached.push(std.json.encode(row.clone()))
+            }
+            let .Some(after) = page.after.clone() else { break }
+            assert after == page.rows[page.rows.len() - 1].number
+            assert reached.len() < expected.len()
+            arguments = "{\"ticket\":\"BLD-1\",\"after\":\"$after\"}"
+        }
+        assert std.json.encode(reached) == std.json.encode(expected)
+    }
+}

@@ -39,6 +39,8 @@ priv fn serve(request: [u8]) -> Vec<u8> needs { Db } fails { mcp.Error } {
                     run_comment_tool(call)
                 } else if call.name == "add_blocker" || call.name == "remove_blocker" || call.name == "list_blockers" {
                     run_blocker_tool(call)
+                } else if call.name == "completion_graph" {
+                    run_graph_tool(call)
                 } else {
                     run_tool(call)
                 }
@@ -133,6 +135,9 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
     let list_blockers_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"ticket":{"type":"string","description":"a ticket number such as BLD-1"}},"required":["ticket"]}"#,
     )?
+    let completion_graph_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"ticket":{"type":"string","description":"a ticket number such as BLD-1"},"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}},"required":["ticket"]}"#,
+    )?
     let catalog = mcp.Catalog.new(
         mcp.Catalog.Spec {
             tools: [
@@ -162,6 +167,7 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
                 mcp.Tool.new("add_blocker", "Record that a ticket is blocked by another ticket.", move add_blocker_schema),
                 mcp.Tool.new("remove_blocker", "Remove a blocker from a ticket.", move remove_blocker_schema),
                 mcp.Tool.new("list_blockers", "List the tickets that block a ticket and the tickets it blocks.", move list_blockers_schema),
+                mcp.Tool.new("completion_graph", "List everything a ticket needs to be completed, prerequisites first, at most 50 tickets per call.", move completion_graph_schema),
             ],
         },
     )?
