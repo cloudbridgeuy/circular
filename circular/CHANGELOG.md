@@ -4,6 +4,13 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-29
+
+### Added
+
+- Blocked tickets (`GUZ-2331`): `add_blocker` records that a `ticket` is blocked by a `blocker` (idempotent), `remove_blocker` removes that link, and `list_blockers` returns both `blocked_by` and `blocks` for a `ticket`, each ordered by team and numeric sequence. Links can cross teams. A ticket blocking itself is refused, and so is any cycle made of blockers alone or of blockers and sub-tickets together, from both `add_blocker` and `update_ticket` with `parent`; the cycle refusal names the full cycle path.
+- Storage: new `ticket_blockers` SQLite table.
+
 ## [0.7.0] - 2026-12-29
 
 ### Added

@@ -56,6 +56,9 @@ const EXPECTED_TOOLS = {
   edit_comment: shape(['id', 'body']),
   delete_comment: shape(['id']),
   list_comments: shape(['ticket'], ['after']),
+  add_blocker: shape(['ticket', 'blocker']),
+  remove_blocker: shape(['ticket', 'blocker']),
+  list_blockers: shape(['ticket']),
 };
 
 function expect(condition, message) {
