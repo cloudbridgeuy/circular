@@ -4,6 +4,12 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-29
+
+### Added
+
+- Completion graph of a ticket (`GUZ-2332`): `completion_graph` returns every sub-ticket and blocker reachable from a `ticket`, each listed once in a deterministic topological order with prerequisites first. Open tickets with no open dependencies are marked `ready`. A `Canceled` ticket other than the requested one counts as satisfied, and its subtree is not traversed. Large graphs are paged with `after`, at most 50 tickets per call.
+
 ## [0.8.0] - 2026-12-29
 
 ### Added

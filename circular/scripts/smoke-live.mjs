@@ -59,6 +59,7 @@ const EXPECTED_TOOLS = {
   add_blocker: shape(['ticket', 'blocker']),
   remove_blocker: shape(['ticket', 'blocker']),
   list_blockers: shape(['ticket']),
+  completion_graph: shape(['ticket'], ['after']),
 };
 
 function expect(condition, message) {
