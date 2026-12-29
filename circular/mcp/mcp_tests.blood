@@ -1452,3 +1452,112 @@ test "a ticket carries its Markdown documents and its ordered, edited, timestamp
         assert document_page("{$owner}")?.rows == r#"[{"id":"DOC-1","title":"Plan","ticket":"BLD-1"}]"#
     }
 }
+
+priv fn parent_of(reply: str) -> str fails { std.json.Bad } {
+    assert !refused(reply)?
+    let content = std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?
+    content.opt_str("parent")? ?? ""
+}
+
+priv fn child_of(team: str, parent: str) -> str needs { Db } {
+    call("create_ticket", "{\"team\":\"$team\",\"title\":\"Fix it\",\"parent\":\"$parent\"}")
+}
+
+priv fn sub_tickets(parent: str) -> str needs { Db } fails { std.json.Bad } {
+    listed_numbers("{\"parent\":\"$parent\"}")?
+}
+
+test "tickets nest several levels, move to another parent and detach, and only direct sub-tickets are listed" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        assert opened("BLD")? == "BLD-1"
+        assert parent_of(child_of("BLD", "bld-1"))? == "BLD-1"
+        assert parent_of(child_of("OPS", "BLD-2"))? == "BLD-2"
+        assert opened("BLD")? == "BLD-3"
+        assert parent_of(change_ticket("BLD-3", r#""parent":"OPS-1""#))? == "OPS-1"
+        assert parent_of(read_ticket("BLD-1"))? == ""
+        assert parent_of(read_ticket("BLD-2"))? == "BLD-1"
+        assert parent_of(read_ticket("OPS-1"))? == "BLD-2"
+        assert parent_of(read_ticket("BLD-3"))? == "OPS-1"
+        assert sub_tickets("BLD-1")? == r#"["BLD-2"]"#
+        assert sub_tickets("bld-2")? == r#"["OPS-1"]"#
+        assert sub_tickets("OPS-1")? == r#"["BLD-3"]"#
+        assert sub_tickets("BLD-3")? == "[]"
+        assert call("list_tickets", r#"{"parent":"BLD-1"}"#).contains(r#""parent":"BLD-1""#)
+        assert parent_of(change_ticket("BLD-3", r#""title":"Kept""#))? == "OPS-1"
+        assert parent_of(change_ticket("OPS-1", r#""parent":"BLD-1""#))? == "BLD-1"
+        assert sub_tickets("BLD-1")? == r#"["BLD-2","OPS-1"]"#
+        assert sub_tickets("BLD-2")? == "[]"
+        assert parent_of(read_ticket("BLD-3"))? == "OPS-1"
+        assert parent_of(change_ticket("OPS-1", r#""parent":"""#))? == ""
+        assert parent_of(read_ticket("OPS-1"))? == ""
+        assert sub_tickets("BLD-1")? == r#"["BLD-2"]"#
+        assert sub_tickets("OPS-1")? == r#"["BLD-3"]"#
+    }
+}
+
+test "a parent that would form a cycle, is malformed or does not exist is refused with nothing saved" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert opened("BLD")? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-1"))? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-2"))? == "BLD-2"
+        assert parent_of(child_of("BLD", "BLD-3"))? == "BLD-3"
+        assert refused_with("update_ticket", r#"{"number":"BLD-1","title":"Lost","parent":"bld-1"}"#, "ticket BLD-1 cannot be its own parent")?
+        for below in ["BLD-2", "BLD-3", "BLD-4"] {
+            assert refused_with("update_ticket", "{\"number\":\"BLD-1\",\"title\":\"Lost\",\"parent\":\"$below\"}", "ticket BLD-1 cannot have parent $below because $below is below it")?
+        }
+        let malformed = "a ticket number looks like BLD-1"
+        for parent in ["BLD", "BLD-0", "BLD-x"] {
+            assert refused_with("create_ticket", "{\"team\":\"BLD\",\"title\":\"Lost\",\"parent\":\"$parent\"}", malformed)?
+            assert refused_with("update_ticket", "{\"number\":\"BLD-2\",\"title\":\"Lost\",\"parent\":\"$parent\"}", malformed)?
+            assert refused_with("list_tickets", "{\"parent\":\"$parent\"}", malformed)?
+        }
+        assert refused_with("create_ticket", r#"{"team":"BLD","title":"Lost","parent":""}"#, malformed)?
+        assert refused_with("list_tickets", r#"{"parent":""}"#, malformed)?
+        for parent in ["BLD-9", "OPS-1"] {
+            let unknown = "parent ticket $parent does not exist"
+            assert refused_with("create_ticket", "{\"team\":\"BLD\",\"title\":\"Lost\",\"parent\":\"$parent\"}", unknown)?
+            assert refused_with("update_ticket", "{\"number\":\"BLD-2\",\"title\":\"Lost\",\"parent\":\"$parent\"}", unknown)?
+            assert refused_with("list_tickets", "{\"parent\":\"$parent\"}", unknown)?
+        }
+        assert refused_with("create_ticket", r#"{"team":"BLD","title":"Lost","parent":"BLD-5"}"#, "parent ticket BLD-5 does not exist")?
+        assert !call("list_tickets", "{}").contains("Lost")
+        assert parent_of(read_ticket("BLD-1"))? == ""
+        assert parent_of(read_ticket("BLD-2"))? == "BLD-1"
+        assert parent_of(read_ticket("BLD-3"))? == "BLD-2"
+        assert parent_of(read_ticket("BLD-4"))? == "BLD-3"
+        assert opened("BLD")? == "BLD-5"
+    }
+}
+
+test "tickets stored by 0.6.0 take a parent and their sub-tickets are paged in bounded reads" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+        assert created("BLD", "Builders")?
+        let old_table = try Db.run(
+            "CREATE TABLE tickets (number TEXT PRIMARY KEY, team TEXT NOT NULL, seq INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, project TEXT NOT NULL DEFAULT '', ticket_type TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT '', due_date TEXT NOT NULL DEFAULT '', score TEXT NOT NULL DEFAULT '')",
+            [],
+        )
+        assert old_table.is_ok()
+        for number in ["1", "2"] {
+            let old_row = try Db.run(
+                "INSERT INTO tickets (number, team, seq, title, description, status) VALUES ('OPS-' || ?, 'OPS', CAST(? AS INTEGER), 'Old', '', 'Todo')",
+                [number.clone(), number.clone()],
+            )
+            assert old_row.is_ok()
+        }
+        assert parent_of(read_ticket("OPS-1"))? == ""
+        assert parent_of(change_ticket("OPS-2", r#""parent":"OPS-1""#))? == "OPS-1"
+        assert parent_of(read_ticket("OPS-2"))? == "OPS-1"
+        let description = repeated("𝔅", 10000)
+        for _ in 0..51 {
+            assert parent_of(call("create_ticket", "{\"team\":\"BLD\",\"title\":\"Fix it\",\"description\":\"$description\",\"parent\":\"OPS-1\"}"))? == "OPS-1"
+        }
+        assert opened("BLD")? == "BLD-52"
+        let pages = every_page(r#""parent":"OPS-1""#, 52)?
+        assert pages.len() == 2
+        assert std.json.encode(pages[0].numbers.clone()) == std.json.encode(numbered("BLD", 1, 50))
+        assert std.json.encode(pages[1].numbers.clone()) == r#"["BLD-51","OPS-2"]"#
+    }
+}

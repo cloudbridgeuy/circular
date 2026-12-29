@@ -55,6 +55,7 @@ pub struct Ticket {
     pub priority: Option<Priority>
     pub due_date: Option<DueDate>
     pub score: Option<Score>
+    pub parent: Option<TicketNumber>
 }
 
 pub enum ProjectChange {
@@ -85,6 +86,19 @@ pub enum ScoreChange {
     Keep
     Clear
     Set { score: Score }
+}
+
+pub enum ParentChange {
+    Keep
+    Clear
+    Set { parent: TicketNumber }
+}
+
+@derive(Show)
+pub enum ParentError {
+    Unknown { number: TicketNumber }
+    SelfParent { number: TicketNumber }
+    WouldCycle { number: TicketNumber, parent: TicketNumber }
 }
 
 @derive(Copy, Show)
@@ -280,6 +294,20 @@ pub fn Score.points(score: Score) -> u64 {
     score.points
 }
 
+pub fn TicketNumber.check_parent(number: TicketNumber, parent: TicketNumber, lineage: [TicketNumber]) fails { ParentError } {
+    if lineage.is_empty() || lineage[0] != parent {
+        fail ParentError.Unknown { number: parent.clone() }
+    }
+    if parent == number {
+        fail ParentError.SelfParent { number: number.clone() }
+    }
+    for ancestor in lineage {
+        if ancestor == number {
+            fail ParentError.WouldCycle { number: number.clone(), parent: parent.clone() }
+        }
+    }
+}
+
 pub fn Ticket.create(
     move team: TeamKey,
     existing: [Team],
@@ -293,7 +321,9 @@ pub fn Ticket.create(
     priority: Option<Priority>,
     due_date: Option<DueDate>,
     score: Option<Score>,
-) -> Ticket fails { CreateTicketError } {
+    move parent: Option<TicketNumber>,
+    lineage: [TicketNumber],
+) -> Ticket fails { CreateTicketError, ParentError } {
     if !has_team(existing, team) {
         fail CreateTicketError.UnknownTeam { key: team }
     }
@@ -314,6 +344,9 @@ pub fn Ticket.create(
         .None
     }
     let number = TicketNumber { team, seq: last_seq + 1 }
+    if parent is .Some(wanted) {
+        TicketNumber.check_parent(number, wanted, lineage)?
+    }
     Ticket {
         number,
         title,
@@ -324,6 +357,7 @@ pub fn Ticket.create(
         priority,
         due_date,
         score,
+        parent,
     }
 }
 
@@ -339,7 +373,9 @@ pub fn Ticket.update(
     move priority: PriorityChange,
     move due_date: DueDateChange,
     move score: ScoreChange,
-) -> Ticket fails { UpdateTicketError } {
+    move parent: ParentChange,
+    lineage: [TicketNumber],
+) -> Ticket fails { UpdateTicketError, ParentError } {
     let assigned: Option<ProjectKey> = match move project {
         .Keep => ticket.project,
         .Clear => .None,
@@ -375,6 +411,14 @@ pub fn Ticket.update(
         .Clear => .None,
         .Set { score } => .Some(score),
     }
+    let assigned_parent: Option<TicketNumber> = match move parent {
+        .Keep => ticket.parent,
+        .Clear => .None,
+        .Set { parent } => {
+            TicketNumber.check_parent(ticket.number, parent, lineage)?
+            .Some(parent)
+        }
+    }
     Ticket {
         number: ticket.number,
         title: title ?? ticket.title,
@@ -385,6 +429,7 @@ pub fn Ticket.update(
         priority: assigned_priority,
         due_date: assigned_date,
         score: assigned_score,
+        parent: assigned_parent,
     }
 }
 
