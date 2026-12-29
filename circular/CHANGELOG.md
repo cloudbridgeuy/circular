@@ -4,6 +4,13 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-29
+
+### Changed
+
+- Refuse to finish a ticket with open work (`GUZ-2333`, closing epic `GUZ-2329`: Dependencies and the completion graph): `update_ticket` no longer marks a ticket `Done` while any ticket in its completion graph is still open, and the refusal lists the open tickets.
+- `Done` tickets no longer silently gain open required work: reopening a `Done` or `Canceled` ticket, `add_blocker` with an open blocker, creating a sub-ticket and reparenting an open ticket are refused when they would add open work to a `Done` ticket, and the refusal lists those tickets. `Canceled` transitions and links to `Done` or `Canceled` tickets are still allowed.
+
 ## [0.9.0] - 2026-12-29
 
 ### Added
