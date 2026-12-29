@@ -25,6 +25,26 @@ pub enum TicketStatus {
     Canceled
 }
 
+@derive(Copy, Eq, Ord, Show)
+pub enum Priority {
+    Urgent
+    High
+    Medium
+    Low
+}
+
+@derive(Copy, Eq, Ord, Show)
+pub struct DueDate {
+    priv year: u64
+    priv month: u64
+    priv day: u64
+}
+
+@derive(Copy, Eq, Ord, Show)
+pub struct Score {
+    priv points: u64
+}
+
 pub struct Ticket {
     pub number: TicketNumber
     pub title: TicketTitle
@@ -32,6 +52,9 @@ pub struct Ticket {
     pub status: TicketStatus
     pub project: Option<ProjectKey>
     pub ticket_type: Option<TicketTypeName>
+    pub priority: Option<Priority>
+    pub due_date: Option<DueDate>
+    pub score: Option<Score>
 }
 
 pub enum ProjectChange {
@@ -44,6 +67,39 @@ pub enum TicketTypeChange {
     Keep
     Clear
     Set { name: TicketTypeName }
+}
+
+pub enum PriorityChange {
+    Keep
+    Clear
+    Set { priority: Priority }
+}
+
+pub enum DueDateChange {
+    Keep
+    Clear
+    Set { date: DueDate }
+}
+
+pub enum ScoreChange {
+    Keep
+    Clear
+    Set { score: Score }
+}
+
+@derive(Copy, Show)
+pub enum PriorityError {
+    Unknown
+}
+
+@derive(Copy, Show)
+pub enum DueDateError {
+    Invalid
+}
+
+@derive(Copy, Show)
+pub enum ScoreError {
+    OutOfRange
 }
 
 @derive(Copy, Show)
@@ -165,6 +221,65 @@ pub fn TicketStatus.to_str(status: TicketStatus) -> str {
     }
 }
 
+pub fn Priority.parse(raw: str) -> Priority fails { PriorityError } {
+    match raw {
+        "Urgent" => .Urgent,
+        "High" => .High,
+        "Medium" => .Medium,
+        "Low" => .Low,
+        _ => fail PriorityError.Unknown,
+    }
+}
+
+pub fn Priority.to_str(priority: Priority) -> str {
+    match priority {
+        .Urgent => "Urgent",
+        .High => "High",
+        .Medium => "Medium",
+        .Low => "Low",
+    }
+}
+
+pub fn DueDate.parse(raw: str) -> DueDate fails { DueDateError } {
+    if raw.len() != 10 {
+        fail DueDateError.Invalid
+    }
+    for i in 0..10 {
+        let expected = if i == 4 || i == 7 { raw.byte(i) == '-' } else { std.text.is_ascii_digit(raw.byte(i)) }
+        if !expected {
+            fail DueDateError.Invalid
+        }
+    }
+    try {
+        let year = std.num.parse_u64(raw[0..4])?
+        let month = std.num.parse_u64(raw[5..7])?
+        let day = std.num.parse_u64(raw[8..10])?
+        if day == 0 || day > days_in(year, month) {
+            fail DueDateError.Invalid
+        }
+        DueDate { year, month, day }
+    } catch {
+        DueDateError.Invalid => fail DueDateError.Invalid,
+        std.Malformed { .. } => fail DueDateError.Invalid,
+        std.Overflow { .. } => fail DueDateError.Invalid,
+    }
+}
+
+pub fn DueDate.to_str(date: DueDate) -> str {
+    "${zero_padded(date.year, 4)}-${zero_padded(date.month, 2)}-${zero_padded(date.day, 2)}"
+}
+
+pub fn Score.parse(raw: i64) -> Score fails { ScoreError } {
+    if raw < 1 || raw > 100 {
+        fail ScoreError.OutOfRange
+    }
+    Score { points: raw.to_u64() }
+}
+
+pub fn Score.points(score: Score) -> u64 {
+    score.points
+}
+
 pub fn Ticket.create(
     move team: TeamKey,
     existing: [Team],
@@ -175,6 +290,9 @@ pub fn Ticket.create(
     projects: [Project],
     move ticket_type: Option<TicketTypeName>,
     types: [TicketTypeName],
+    priority: Option<Priority>,
+    due_date: Option<DueDate>,
+    score: Option<Score>,
 ) -> Ticket fails { CreateTicketError } {
     if !has_team(existing, team) {
         fail CreateTicketError.UnknownTeam { key: team }
@@ -196,7 +314,17 @@ pub fn Ticket.create(
         .None
     }
     let number = TicketNumber { team, seq: last_seq + 1 }
-    Ticket { number, title, description, status: .Backlog, project, ticket_type: assigned_type }
+    Ticket {
+        number,
+        title,
+        description,
+        status: .Backlog,
+        project,
+        ticket_type: assigned_type,
+        priority,
+        due_date,
+        score,
+    }
 }
 
 pub fn Ticket.update(
@@ -208,6 +336,9 @@ pub fn Ticket.update(
     projects: [Project],
     move ticket_type: TicketTypeChange,
     types: [TicketTypeName],
+    move priority: PriorityChange,
+    move due_date: DueDateChange,
+    move score: ScoreChange,
 ) -> Ticket fails { UpdateTicketError } {
     let assigned: Option<ProjectKey> = match move project {
         .Keep => ticket.project,
@@ -229,6 +360,21 @@ pub fn Ticket.update(
             .Some(configured)
         }
     }
+    let assigned_priority: Option<Priority> = match priority {
+        .Keep => ticket.priority,
+        .Clear => .None,
+        .Set { priority } => .Some(priority),
+    }
+    let assigned_date: Option<DueDate> = match due_date {
+        .Keep => ticket.due_date,
+        .Clear => .None,
+        .Set { date } => .Some(date),
+    }
+    let assigned_score: Option<Score> = match score {
+        .Keep => ticket.score,
+        .Clear => .None,
+        .Set { score } => .Some(score),
+    }
     Ticket {
         number: ticket.number,
         title: title ?? ticket.title,
@@ -236,7 +382,27 @@ pub fn Ticket.update(
         status: status ?? ticket.status,
         project: assigned,
         ticket_type: assigned_type,
+        priority: assigned_priority,
+        due_date: assigned_date,
+        score: assigned_score,
     }
+}
+
+priv fn days_in(year: u64, month: u64) -> u64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 },
+        _ => 0,
+    }
+}
+
+priv fn zero_padded(value: u64, width: u64) -> str {
+    let text = "$value"
+    while text.len() < width {
+        text = "0$text"
+    }
+    text
 }
 
 priv fn has_team(teams: [Team], key: TeamKey) -> bool {

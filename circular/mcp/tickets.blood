@@ -7,6 +7,9 @@ priv struct NewTicket {
     description: Option<str>
     project: Option<str>
     ticket_type: Option<str>
+    priority: Option<str>
+    due_date: Option<str>
+    score: Option<i64>
 }
 
 @derive(std.Json)
@@ -22,6 +25,9 @@ priv struct TicketChanges {
     status: Option<str>
     project: Option<str>
     ticket_type: Option<str>
+    priority: Option<str>
+    due_date: Option<str>
+    score: Option<i64>
 }
 
 @derive(std.Json)
@@ -35,6 +41,12 @@ priv struct TicketRecord {
     project: Option<str>
     @std.Json(omit_empty)
     ticket_type: Option<str>
+    @std.Json(omit_empty)
+    priority: Option<str>
+    @std.Json(omit_empty)
+    due_date: Option<str>
+    @std.Json(omit_empty)
+    score: Option<u64>
 }
 
 @derive(std.Json)
@@ -44,6 +56,10 @@ priv struct TicketFilter {
     after: Option<str>
     project: Option<str>
     ticket_type: Option<str>
+    priority: Option<str>
+    due_before: Option<str>
+    due_after: Option<str>
+    sort: Option<str>
 }
 
 @derive(std.Json)
@@ -56,6 +72,12 @@ priv struct TicketSummary {
     project: Option<str>
     @std.Json(omit_empty)
     ticket_type: Option<str>
+    @std.Json(omit_empty)
+    priority: Option<str>
+    @std.Json(omit_empty)
+    due_date: Option<str>
+    @std.Json(omit_empty)
+    score: Option<u64>
 }
 
 @derive(std.Json)
@@ -67,6 +89,16 @@ priv struct TicketList {
 
 @derive(Copy, Show)
 priv struct InvalidTicketAfter {}
+
+@derive(Copy, Show)
+priv struct InvalidTicketSort {}
+
+@derive(Copy)
+priv enum TicketSort {
+    Number
+    Priority
+    DueDate
+}
 
 @derive(Show)
 priv struct UnknownTicket {
@@ -97,6 +129,10 @@ priv fn run_ticket_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
         circular.lib.core.ProjectKeyError.Malformed => refusal("a project key is 2 to 50 lowercase letters, digits and single hyphens"),
         circular.lib.core.CreateTicketError.UnknownProject { key } => refusal("project ${circular.lib.core.ProjectKey.as_str(key)} does not exist"),
         circular.lib.core.UpdateTicketError.UnknownProject { key } => refusal("project ${circular.lib.core.ProjectKey.as_str(key)} does not exist"),
+        circular.lib.core.PriorityError.Unknown => refusal("a ticket priority is Urgent, High, Medium or Low"),
+        circular.lib.core.DueDateError.Invalid => refusal("a due date is a calendar date written YYYY-MM-DD"),
+        circular.lib.core.ScoreError.OutOfRange => refusal("a score is a whole number from 1 to 100"),
+        InvalidTicketSort { .. } => refusal("list_tickets: sort is number, priority or due_date"),
         UnknownTicket { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} does not exist"),
         InvalidTicketAfter { .. } => refusal("list_tickets: after must be the after value of a previous reply"),
         StorageError.Failed => refusal("storage failed"),
@@ -104,9 +140,9 @@ priv fn run_ticket_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
         StorageError.Unreadable => refusal("the stored data is unreadable"),
         std.json.Bad { .. } => refusal(
             if call.name == "list_tickets" {
-                "list_tickets: team, status, project, ticket_type and after must be strings"
+                "list_tickets: team, status, project, ticket_type, priority, due_before, due_after, sort and after must be strings"
             } else {
-                "create_ticket needs a string team and a string title, get_ticket needs a string number, update_ticket needs a string number and string changes"
+                "create_ticket needs a string team and a string title, get_ticket needs a string number, update_ticket needs a string number and string changes, and a score is an integer"
             },
         ),
         mcp.Error { .. } => refusal("the result could not be encoded"),
@@ -121,6 +157,9 @@ priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
     circular.lib.core.CreateTicketError,
     circular.lib.core.ProjectKeyError,
     circular.lib.core.TicketTypeNameError,
+    circular.lib.core.PriorityError,
+    circular.lib.core.DueDateError,
+    circular.lib.core.ScoreError,
     StorageError,
     mcp.Error,
 } {
@@ -135,6 +174,21 @@ priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
     }
     let ticket_type: Option<circular.lib.core.TicketTypeName> = if arguments.ticket_type is .Some(raw) {
         .Some(circular.lib.core.TicketTypeName.parse(raw)?)
+    } else {
+        .None
+    }
+    let priority: Option<circular.lib.core.Priority> = if arguments.priority is .Some(raw) {
+        .Some(circular.lib.core.Priority.parse(raw)?)
+    } else {
+        .None
+    }
+    let due_date: Option<circular.lib.core.DueDate> = if arguments.due_date is .Some(raw) {
+        .Some(circular.lib.core.DueDate.parse(raw)?)
+    } else {
+        .None
+    }
+    let score: Option<circular.lib.core.Score> = if arguments.score is .Some(raw) {
+        .Some(circular.lib.core.Score.parse(raw)?)
     } else {
         .None
     }
@@ -153,7 +207,7 @@ priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
         ensure_ticket_type_schema()?
         types = known_ticket_types(wanted)?
     }
-    let ticket = circular.lib.core.Ticket.create(move key, holders, last, move title, move description, move project, projects, move ticket_type, types)?
+    let ticket = circular.lib.core.Ticket.create(move key, holders, last, move title, move description, move project, projects, move ticket_type, types, priority, due_date, score)?
     let record = ticket_record(ticket)
     let sequence = circular.lib.core.TicketNumber.seq(ticket.number)
     let _ = Db.run(
@@ -161,7 +215,7 @@ priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
         [team_key, "$sequence"],
     )?
     let _ = Db.run(
-        "INSERT INTO tickets (number, team, seq, title, description, status, project, ticket_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO tickets (number, team, seq, title, description, status, project, ticket_type, priority, due_date, score) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             record.number.clone(),
             record.team.clone(),
@@ -171,6 +225,9 @@ priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
             record.status.clone(),
             record.project.clone() ?? "",
             record.ticket_type.clone() ?? "",
+            record.priority.clone() ?? "",
+            record.due_date.clone() ?? "",
+            score_column(record.score),
         ],
     )?
     mcp.Tool.Result.structured(record)?
@@ -199,6 +256,9 @@ priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
     circular.lib.core.ProjectKeyError,
     circular.lib.core.UpdateTicketError,
     circular.lib.core.TicketTypeNameError,
+    circular.lib.core.PriorityError,
+    circular.lib.core.DueDateError,
+    circular.lib.core.ScoreError,
     UnknownTicket,
     StorageError,
     mcp.Error,
@@ -238,6 +298,33 @@ priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
     } else {
         .Keep
     }
+    let priority: circular.lib.core.PriorityChange = if arguments.priority is .Some(raw) {
+        if raw.is_empty() {
+            .Clear
+        } else {
+            .Set { priority: circular.lib.core.Priority.parse(raw)? }
+        }
+    } else {
+        .Keep
+    }
+    let due_date: circular.lib.core.DueDateChange = if arguments.due_date is .Some(raw) {
+        if raw.is_empty() {
+            .Clear
+        } else {
+            .Set { date: circular.lib.core.DueDate.parse(raw)? }
+        }
+    } else {
+        .Keep
+    }
+    let score: circular.lib.core.ScoreChange = if arguments.score is .Some(raw) {
+        if raw == 0 {
+            .Clear
+        } else {
+            .Set { score: circular.lib.core.Score.parse(raw)? }
+        }
+    } else {
+        .Keep
+    }
     ensure_ticket_schema()?
     let stored = stored_ticket(move number)?
     let projects: Vec<circular.lib.core.Project> = []
@@ -250,16 +337,19 @@ priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
         ensure_ticket_type_schema()?
         types = known_ticket_types(name)?
     }
-    let ticket = circular.lib.core.Ticket.update(move stored, move title, move description, status, move project, projects, move ticket_type, types)?
+    let ticket = circular.lib.core.Ticket.update(move stored, move title, move description, status, move project, projects, move ticket_type, types, move priority, move due_date, move score)?
     let record = ticket_record(ticket)
     let _ = Db.run(
-        "UPDATE tickets SET title = ?, description = ?, status = ?, project = ?, ticket_type = ? WHERE number = ?",
+        "UPDATE tickets SET title = ?, description = ?, status = ?, project = ?, ticket_type = ?, priority = ?, due_date = ?, score = ? WHERE number = ?",
         [
             record.title.clone(),
             record.description.clone(),
             record.status.clone(),
             record.project.clone() ?? "",
             record.ticket_type.clone() ?? "",
+            record.priority.clone() ?? "",
+            record.due_date.clone() ?? "",
+            score_column(record.score),
             record.number.clone(),
         ],
     )?
@@ -272,7 +362,10 @@ priv fn list_tickets(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails 
     circular.lib.core.TicketStatusError,
     circular.lib.core.ProjectKeyError,
     circular.lib.core.TicketTypeNameError,
+    circular.lib.core.PriorityError,
+    circular.lib.core.DueDateError,
     InvalidTicketAfter,
+    InvalidTicketSort,
     StorageError,
     mcp.Error,
 } {
@@ -302,16 +395,57 @@ priv fn list_tickets(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails 
     } else {
         .None
     }
+    let priority: str = if arguments.priority is .Some(raw) {
+        circular.lib.core.Priority.to_str(circular.lib.core.Priority.parse(raw)?)
+    } else {
+        ""
+    }
+    let due_before: str = if arguments.due_before is .Some(raw) {
+        circular.lib.core.DueDate.to_str(circular.lib.core.DueDate.parse(raw)?)
+    } else {
+        ""
+    }
+    let due_after: str = if arguments.due_after is .Some(raw) {
+        circular.lib.core.DueDate.to_str(circular.lib.core.DueDate.parse(raw)?)
+    } else {
+        ""
+    }
+    let sort: TicketSort = if arguments.sort is .Some(raw) { ticket_sort(raw)? } else { .Number }
+    let rank = sort_rank(sort)
+    ensure_ticket_schema()?
+    let after_rank: str = ""
     let after_team: str = ""
     let after_sequence: u64 = 0
     if after is .Some(number) {
         after_team = circular.lib.core.TeamKey.as_str(circular.lib.core.TicketNumber.team(number)).to_owned()
         after_sequence = circular.lib.core.TicketNumber.seq(number)
+        if !(sort is .Number) {
+            after_rank = stored_rank(rank.clone(), circular.lib.core.TicketNumber.to_str(number))?
+        }
     }
-    ensure_ticket_schema()?
     let rows = Db.run(
-        "SELECT number, title, status, project, ticket_type FROM tickets WHERE (team > ? OR (team = ? AND seq > CAST(? AS INTEGER))) AND (? = '' OR team = ?) AND (? = '' OR status = ?) AND (? = '' OR project = ?) AND (? = '' OR LOWER(ticket_type) = ?) ORDER BY team ASC, seq ASC LIMIT ${PAGE_SIZE + 1}",
-        [after_team.clone(), after_team, "$after_sequence", team.clone(), team, status.clone(), status, project.clone(), project, type_key.clone(), type_key],
+        "SELECT number, title, status, project, ticket_type, priority, due_date, score FROM tickets WHERE ($rank > ? OR ($rank = ? AND (team > ? OR (team = ? AND seq > CAST(? AS INTEGER))))) AND (? = '' OR team = ?) AND (? = '' OR status = ?) AND (? = '' OR project = ?) AND (? = '' OR LOWER(ticket_type) = ?) AND (? = '' OR priority = ?) AND (? = '' OR (due_date <> '' AND due_date <= ?)) AND (? = '' OR (due_date <> '' AND due_date >= ?)) ORDER BY $rank ASC, team ASC, seq ASC LIMIT ${PAGE_SIZE + 1}",
+        [
+            after_rank.clone(),
+            after_rank,
+            after_team.clone(),
+            after_team,
+            "$after_sequence",
+            team.clone(),
+            team,
+            status.clone(),
+            status,
+            project.clone(),
+            project,
+            type_key.clone(),
+            type_key,
+            priority.clone(),
+            priority,
+            due_before.clone(),
+            due_before,
+            due_after.clone(),
+            due_after,
+        ],
     )?
     let tickets: Vec<TicketSummary> = []
     for row in rows {
@@ -331,12 +465,43 @@ priv fn ticket_position(raw: str) -> circular.lib.core.TicketNumber fails { Inva
     }
 }
 
+priv fn ticket_sort(raw: str) -> TicketSort fails { InvalidTicketSort } {
+    match raw {
+        "number" => .Number,
+        "priority" => .Priority,
+        "due_date" => .DueDate,
+        _ => fail InvalidTicketSort {},
+    }
+}
+
+priv fn sort_rank(sort: TicketSort) -> str {
+    match sort {
+        .Number => "''",
+        .Priority => "CASE priority WHEN 'Urgent' THEN '1' WHEN 'High' THEN '2' WHEN 'Medium' THEN '3' WHEN 'Low' THEN '4' ELSE '5' END",
+        .DueDate => "CASE due_date WHEN '' THEN '~' ELSE due_date END",
+    }
+}
+
+priv fn stored_rank(rank: str, number: str) -> str needs { Db } fails { InvalidTicketAfter, StorageError } {
+    let rows = Db.run("SELECT $rank FROM tickets WHERE number = ?", [number.clone()])?
+    if rows.is_empty() {
+        fail InvalidTicketAfter {}
+    }
+    if rows[0].len() != 1 {
+        fail StorageError.Unreadable
+    }
+    rows[0][0].clone()
+}
+
 priv fn stored_summary(row: [str]) -> TicketSummary fails { StorageError } {
-    if row.len() != 5 {
+    if row.len() != 8 {
         fail StorageError.Unreadable
     }
     let project = stored_assignment(row[3])?
     let ticket_type = stored_type(row[4])?
+    let priority = stored_priority(row[5])?
+    let due_date = stored_due_date(row[6])?
+    let score = stored_score(row[7])?
     try {
         let number = circular.lib.core.TicketNumber.parse(row[0])?
         let title = circular.lib.core.TicketTitle.parse(row[1])?
@@ -348,6 +513,9 @@ priv fn stored_summary(row: [str]) -> TicketSummary fails { StorageError } {
             status: circular.lib.core.TicketStatus.to_str(status),
             project: project_key_text(project),
             ticket_type: type_name_text(ticket_type),
+            priority: priority_text(priority),
+            due_date: due_date_text(due_date),
+            score: score_points(score),
         }
     } catch {
         circular.lib.core.TicketNumberError.Malformed => fail StorageError.Unreadable,
@@ -360,12 +528,18 @@ priv fn stored_summary(row: [str]) -> TicketSummary fails { StorageError } {
 priv fn ensure_ticket_schema() needs { Db } fails { StorageError } {
     let _ = Db.run("CREATE TABLE IF NOT EXISTS team_sequences (team TEXT PRIMARY KEY, last TEXT NOT NULL)", [])?
     let _ = Db.run(
-        "CREATE TABLE IF NOT EXISTS tickets (number TEXT PRIMARY KEY, team TEXT NOT NULL, seq INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, project TEXT NOT NULL DEFAULT '', ticket_type TEXT NOT NULL DEFAULT '')",
+        "CREATE TABLE IF NOT EXISTS tickets (number TEXT PRIMARY KEY, team TEXT NOT NULL, seq INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, project TEXT NOT NULL DEFAULT '', ticket_type TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT '', due_date TEXT NOT NULL DEFAULT '', score TEXT NOT NULL DEFAULT '')",
         [],
     )?
-    let typed = Db.run("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tickets' AND sql LIKE '%ticket_type%'", [])?
-    if typed.is_empty() {
-        let _ = Db.run("ALTER TABLE tickets ADD COLUMN ticket_type TEXT NOT NULL DEFAULT ''", [])?
+    for column in ["ticket_type", "priority", "due_date", "score"] {
+        ensure_ticket_column(column)?
+    }
+}
+
+priv fn ensure_ticket_column(column: str) needs { Db } fails { StorageError } {
+    let found = Db.run("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tickets' AND sql LIKE ?", ["%$column%"])?
+    if found.is_empty() {
+        let _ = Db.run("ALTER TABLE tickets ADD COLUMN $column TEXT NOT NULL DEFAULT ''", [])?
     }
 }
 
@@ -388,17 +562,20 @@ priv fn stored_ticket(move number: circular.lib.core.TicketNumber) -> circular.l
     StorageError,
 } {
     let rows = Db.run(
-        "SELECT title, description, status, project, ticket_type FROM tickets WHERE number = ?",
+        "SELECT title, description, status, project, ticket_type, priority, due_date, score FROM tickets WHERE number = ?",
         [circular.lib.core.TicketNumber.to_str(number)],
     )?
     if rows.is_empty() {
         fail UnknownTicket { number }
     }
-    if rows[0].len() != 5 {
+    if rows[0].len() != 8 {
         fail StorageError.Unreadable
     }
     let project = stored_assignment(rows[0][3])?
     let ticket_type = stored_type(rows[0][4])?
+    let priority = stored_priority(rows[0][5])?
+    let due_date = stored_due_date(rows[0][6])?
+    let score = stored_score(rows[0][7])?
     try {
         circular.lib.core.Ticket {
             number,
@@ -407,6 +584,9 @@ priv fn stored_ticket(move number: circular.lib.core.TicketNumber) -> circular.l
             status: circular.lib.core.TicketStatus.parse(rows[0][2])?,
             project,
             ticket_type,
+            priority,
+            due_date,
+            score,
         }
     } catch {
         circular.lib.core.TicketTitleError.Blank => fail StorageError.Unreadable,
@@ -425,6 +605,70 @@ priv fn ticket_record(ticket: circular.lib.core.Ticket) -> TicketRecord {
         status: circular.lib.core.TicketStatus.to_str(ticket.status),
         project: project_key_text(ticket.project),
         ticket_type: type_name_text(ticket.ticket_type),
+        priority: priority_text(ticket.priority),
+        due_date: due_date_text(ticket.due_date),
+        score: score_points(ticket.score),
+    }
+}
+
+priv fn stored_priority(text: str) -> Option<circular.lib.core.Priority> fails { StorageError } {
+    if text.is_empty() {
+        return .None
+    }
+    try { .Some(circular.lib.core.Priority.parse(text)?) } catch {
+        circular.lib.core.PriorityError.Unknown => fail StorageError.Unreadable,
+    }
+}
+
+priv fn stored_due_date(text: str) -> Option<circular.lib.core.DueDate> fails { StorageError } {
+    if text.is_empty() {
+        return .None
+    }
+    try { .Some(circular.lib.core.DueDate.parse(text)?) } catch {
+        circular.lib.core.DueDateError.Invalid => fail StorageError.Unreadable,
+    }
+}
+
+priv fn stored_score(text: str) -> Option<circular.lib.core.Score> fails { StorageError } {
+    if text.is_empty() {
+        return .None
+    }
+    try { .Some(circular.lib.core.Score.parse(std.num.parse_i64(text)?)?) } catch {
+        circular.lib.core.ScoreError.OutOfRange => fail StorageError.Unreadable,
+        std.Malformed { .. } => fail StorageError.Unreadable,
+        std.Overflow { .. } => fail StorageError.Unreadable,
+    }
+}
+
+priv fn score_column(score: Option<u64>) -> str {
+    if score is .Some(points) {
+        "$points"
+    } else {
+        ""
+    }
+}
+
+priv fn priority_text(priority: Option<circular.lib.core.Priority>) -> Option<str> {
+    if priority is .Some(value) {
+        .Some(circular.lib.core.Priority.to_str(value))
+    } else {
+        .None
+    }
+}
+
+priv fn due_date_text(due_date: Option<circular.lib.core.DueDate>) -> Option<str> {
+    if due_date is .Some(date) {
+        .Some(circular.lib.core.DueDate.to_str(date))
+    } else {
+        .None
+    }
+}
+
+priv fn score_points(score: Option<circular.lib.core.Score>) -> Option<u64> {
+    if score is .Some(value) {
+        .Some(circular.lib.core.Score.points(value))
+    } else {
+        .None
     }
 }
 

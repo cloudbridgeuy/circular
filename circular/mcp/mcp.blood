@@ -56,16 +56,16 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
         r#"{"type":"object","properties":{"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
     )?
     let create_ticket_schema = mcp.Schema.parse(
-        r#"{"type":"object","properties":{"team":{"type":"string","description":"the team key"},"title":{"type":"string"},"description":{"type":"string"},"project":{"type":"string","description":"a project key"},"ticket_type":{"type":"string","description":"a ticket type name"}},"required":["team","title"]}"#,
+        r#"{"type":"object","properties":{"team":{"type":"string","description":"the team key"},"title":{"type":"string"},"description":{"type":"string"},"project":{"type":"string","description":"a project key"},"ticket_type":{"type":"string","description":"a ticket type name"},"priority":{"type":"string","enum":["Urgent","High","Medium","Low"]},"due_date":{"type":"string","description":"a calendar date written YYYY-MM-DD"},"score":{"type":"integer","description":"1 to 100"}},"required":["team","title"]}"#,
     )?
     let get_ticket_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"number":{"type":"string","description":"a ticket number such as BLD-1"}},"required":["number"]}"#,
     )?
     let update_ticket_schema = mcp.Schema.parse(
-        r#"{"type":"object","properties":{"number":{"type":"string","description":"a ticket number such as BLD-1"},"title":{"type":"string"},"description":{"type":"string"},"status":{"type":"string","enum":["Backlog","Todo","In Progress","Done","Canceled"]},"project":{"type":"string","description":"a project key, or an empty string to remove the ticket from its project"},"ticket_type":{"type":"string","description":"a ticket type name, or an empty string to remove the type"}},"required":["number"]}"#,
+        r#"{"type":"object","properties":{"number":{"type":"string","description":"a ticket number such as BLD-1"},"title":{"type":"string"},"description":{"type":"string"},"status":{"type":"string","enum":["Backlog","Todo","In Progress","Done","Canceled"]},"project":{"type":"string","description":"a project key, or an empty string to remove the ticket from its project"},"ticket_type":{"type":"string","description":"a ticket type name, or an empty string to remove the type"},"priority":{"type":"string","enum":["Urgent","High","Medium","Low",""],"description":"an empty string removes the priority"},"due_date":{"type":"string","description":"a calendar date written YYYY-MM-DD, or an empty string to remove it"},"score":{"type":"integer","description":"1 to 100, or 0 to remove the score"}},"required":["number"]}"#,
     )?
     let list_tickets_schema = mcp.Schema.parse(
-        r#"{"type":"object","properties":{"team":{"type":"string","description":"only tickets of this team key"},"project":{"type":"string","description":"only tickets of this project key"},"ticket_type":{"type":"string","description":"only tickets of this ticket type"},"status":{"type":"string","enum":["Backlog","Todo","In Progress","Done","Canceled"]},"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
+        r#"{"type":"object","properties":{"team":{"type":"string","description":"only tickets of this team key"},"project":{"type":"string","description":"only tickets of this project key"},"ticket_type":{"type":"string","description":"only tickets of this ticket type"},"priority":{"type":"string","enum":["Urgent","High","Medium","Low"],"description":"only tickets of this priority"},"due_before":{"type":"string","description":"only tickets due on or before this YYYY-MM-DD date"},"due_after":{"type":"string","description":"only tickets due on or after this YYYY-MM-DD date"},"sort":{"type":"string","enum":["number","priority","due_date"],"description":"number (default) orders by team and number, priority from Urgent to Low, due_date earliest first; tickets without the value come last"},"status":{"type":"string","enum":["Backlog","Todo","In Progress","Done","Canceled"]},"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
     )?
     let create_project_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"key":{"type":"string","description":"2 to 50 ASCII letters, digits and single hyphens"},"name":{"type":"string"},"description":{"type":"string"}},"required":["key","name"]}"#,
@@ -98,8 +98,8 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
                 mcp.Tool.new("list_teams", "List teams ordered by key, at most 50 per call.", move list_schema),
                 mcp.Tool.new("create_ticket", "Create a ticket in a team.", move create_ticket_schema),
                 mcp.Tool.new("get_ticket", "Read a ticket by its number.", move get_ticket_schema),
-                mcp.Tool.new("update_ticket", "Change the title, description, status, project or type of a ticket.", move update_ticket_schema),
-                mcp.Tool.new("list_tickets", "List tickets ordered by team and number, at most 50 per call.", move list_tickets_schema),
+                mcp.Tool.new("update_ticket", "Change the title, description, status, project, type, priority, due date or score of a ticket.", move update_ticket_schema),
+                mcp.Tool.new("list_tickets", "List tickets ordered by team and number, priority or due date, at most 50 per call.", move list_tickets_schema),
                 mcp.Tool.new("create_project", "Create a project.", move create_project_schema),
                 mcp.Tool.new("get_project", "Read a project by its key.", move get_project_schema),
                 mcp.Tool.new("update_project", "Change the name or description of a project.", move update_project_schema),

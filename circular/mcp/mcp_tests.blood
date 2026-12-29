@@ -864,3 +864,186 @@ test "removing a ticket type in use is refused with its name and ticket count" {
         assert std.json.encode(type_names()?) == r#"["Epic","Subtask","Task","Ticket"]"#
     }
 }
+
+@derive(std.Json)
+priv struct ShownDetails {
+    @std.Json(omit_empty)
+    priority: Option<str>
+    @std.Json(omit_empty)
+    due_date: Option<str>
+    @std.Json(omit_empty)
+    score: Option<u64>
+}
+
+priv fn details_of(reply: str) -> str fails { std.json.Bad } {
+    assert !refused(reply)?
+    let content = std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?
+    std.json.encode(content.decode<ShownDetails>()?)
+}
+
+priv fn detailed_ticket(team: str, details: str) -> str needs { Db } {
+    call("create_ticket", "{\"team\":\"$team\",\"title\":\"Fix it\",$details}")
+}
+
+priv fn listed_numbers(arguments: str) -> str needs { Db } fails { std.json.Bad } {
+    std.json.encode(ticket_page(arguments)?.numbers)
+}
+
+priv fn paged_numbers(filter: str, most: u64) -> str needs { Db } fails { std.json.Bad } {
+    let reached: Vec<str> = []
+    for current in every_page(filter, most)? {
+        for number in current.numbers {
+            reached.push(number.clone())
+        }
+    }
+    std.json.encode(reached)
+}
+
+test "priority, due date and score are set, changed, kept and cleared, also on tickets stored by 0.3.0" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        let old_table = try Db.run(
+            "CREATE TABLE tickets (number TEXT PRIMARY KEY, team TEXT NOT NULL, seq INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, project TEXT NOT NULL DEFAULT '', ticket_type TEXT NOT NULL DEFAULT '')",
+            [],
+        )
+        assert old_table.is_ok()
+        let old_row = try Db.run("INSERT INTO tickets (number, team, seq, title, description, status) VALUES ('OPS-9', 'OPS', 9, 'Old', '', 'Todo')", [])
+        assert old_row.is_ok()
+        assert details_of(read_ticket("OPS-9"))? == "{}"
+        assert details_of(change_ticket("OPS-9", r#""priority":"Low","due_date":"2027-01-31","score":1"#))? == r#"{"priority":"Low","due_date":"2027-01-31","score":1}"#
+        assert details_of(read_ticket("OPS-9"))? == r#"{"priority":"Low","due_date":"2027-01-31","score":1}"#
+        let full = r#"{"priority":"Urgent","due_date":"2028-02-29","score":100}"#
+        assert details_of(detailed_ticket("BLD", r#""priority":"Urgent","due_date":"2028-02-29","score":100"#))? == full
+        assert details_of(read_ticket("BLD-1"))? == full
+        assert details_of(change_ticket("BLD-1", r#""title":"Kept""#))? == full
+        assert details_of(read_ticket("BLD-1"))? == full
+        assert details_of(change_ticket("BLD-1", r#""priority":"High""#))? == r#"{"priority":"High","due_date":"2028-02-29","score":100}"#
+        assert details_of(change_ticket("BLD-1", r#""due_date":"2027-12-31""#))? == r#"{"priority":"High","due_date":"2027-12-31","score":100}"#
+        assert details_of(change_ticket("BLD-1", r#""score":42"#))? == r#"{"priority":"High","due_date":"2027-12-31","score":42}"#
+        assert details_of(change_ticket("BLD-1", r#""priority":"Medium""#))? == r#"{"priority":"Medium","due_date":"2027-12-31","score":42}"#
+        assert ticket_page(r#"{"team":"BLD"}"#)?.numbers.len() == 1
+        let listed = call("list_tickets", r#"{"team":"BLD"}"#)
+        assert listed.contains(r#""priority":"Medium","due_date":"2027-12-31","score":42"#)
+        assert details_of(change_ticket("BLD-1", r#""priority":"""#))? == r#"{"due_date":"2027-12-31","score":42}"#
+        assert details_of(change_ticket("BLD-1", r#""due_date":"""#))? == r#"{"score":42}"#
+        assert details_of(change_ticket("BLD-1", r#""score":0"#))? == "{}"
+        assert details_of(read_ticket("BLD-1"))? == "{}"
+        assert opened("BLD")? == "BLD-2"
+        assert details_of(read_ticket("BLD-2"))? == "{}"
+    }
+}
+
+test "an unknown priority, an impossible due date or a score outside 1 to 100 is refused with nothing saved" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        let kept = r#"{"priority":"High","due_date":"2026-02-28","score":7}"#
+        assert details_of(detailed_ticket("BLD", r#""priority":"High","due_date":"2026-02-28","score":7"#))? == kept
+        let priority_error = "a ticket priority is Urgent, High, Medium or Low"
+        let date_error = "a due date is a calendar date written YYYY-MM-DD"
+        let score_error = "a score is a whole number from 1 to 100"
+        for invalid in [r#""priority":"Critical""#, r#""priority":"high""#] {
+            for reply in [detailed_ticket("BLD", invalid), change_ticket("BLD-1", invalid)] {
+                assert refused(reply)?
+                assert reply.contains(priority_error)
+            }
+        }
+        for date in ["2026-02-29", "2026-13-01", "2026-04-31", "2026-00-10", "2026-01-00", "2100-02-29", "2026-1-05", "2026-01-05T00:00", "+026-01-05", "tomorrow"] {
+            let invalid = "\"due_date\":\"$date\""
+            for reply in [detailed_ticket("BLD", invalid), change_ticket("BLD-1", invalid)] {
+                assert refused(reply)?
+                assert reply.contains(date_error)
+            }
+        }
+        for invalid in [r#""score":-5"#, r#""score":101"#] {
+            for reply in [detailed_ticket("BLD", invalid), change_ticket("BLD-1", invalid)] {
+                assert refused(reply)?
+                assert reply.contains(score_error)
+            }
+        }
+        for reply in [detailed_ticket("BLD", r#""score":0"#), detailed_ticket("BLD", r#""priority":"""#), detailed_ticket("BLD", r#""due_date":"""#)] {
+            assert refused(reply)?
+        }
+        assert detailed_ticket("BLD", r#""score":0"#).contains(score_error)
+        let mixed = change_ticket("BLD-1", r#""title":"Lost","priority":"Low","score":101"#)
+        assert refused(mixed)?
+        assert !read_ticket("BLD-1").contains("Lost")
+        assert details_of(read_ticket("BLD-1"))? == kept
+        assert opened("BLD")? == "BLD-2"
+    }
+}
+
+test "tickets are filtered by priority and due date and sorted by number, priority or due date across pages" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        assert !refused(detailed_ticket("OPS", r#""priority":"Urgent","due_date":"2027-03-01""#))?
+        assert !refused(detailed_ticket("BLD", r#""priority":"Low","due_date":"2027-01-15""#))?
+        assert !refused(detailed_ticket("BLD", r#""priority":"High""#))?
+        assert !refused(detailed_ticket("BLD", r#""due_date":"2027-02-01""#))?
+        assert !refused(detailed_ticket("BLD", r#""priority":"Urgent","due_date":"2027-02-01""#))?
+        assert !refused(detailed_ticket("OPS", r#""priority":"Medium""#))?
+        open_tickets("BLD", 50)?
+        assert listed_numbers(r#"{"priority":"Urgent"}"#)? == r#"["BLD-4","OPS-1"]"#
+        assert listed_numbers(r#"{"due_before":"2027-02-01"}"#)? == r#"["BLD-1","BLD-3","BLD-4"]"#
+        assert listed_numbers(r#"{"due_after":"2027-02-01"}"#)? == r#"["BLD-3","BLD-4","OPS-1"]"#
+        assert listed_numbers(r#"{"due_after":"2027-02-01","due_before":"2027-02-01"}"#)? == r#"["BLD-3","BLD-4"]"#
+        assert listed_numbers(r#"{"priority":"Urgent","due_before":"2027-02-28","team":"BLD","status":"Backlog"}"#)? == r#"["BLD-4"]"#
+        assert listed_numbers(r#"{"due_before":"2027-02-01","sort":"due_date"}"#)? == r#"["BLD-1","BLD-3","BLD-4"]"#
+        let unset = numbered("BLD", 5, 54)
+        for sort in ["priority", "due_date"] {
+            let expected: Vec<str> = if sort == "priority" {
+                ["BLD-4", "OPS-1", "BLD-2", "OPS-2", "BLD-1", "BLD-3"]
+            } else {
+                ["BLD-1", "BLD-3", "BLD-4", "OPS-1", "BLD-2"]
+            }
+            for number in unset {
+                expected.push(number.clone())
+            }
+            if sort == "due_date" {
+                expected.push("OPS-2")
+            }
+            assert paged_numbers("\"sort\":\"$sort\"", 56)? == std.json.encode(expected)
+        }
+        assert paged_numbers(r#""sort":"number""#, 56)? == paged_numbers("", 56)?
+        assert listed_numbers(r#"{"sort":"priority","team":"OPS","after":"BLD-4"}"#)? == r#"["OPS-1","OPS-2"]"#
+        assert listed_numbers(r#"{"sort":"priority","team":"OPS","after":"OPS-1"}"#)? == r#"["OPS-2"]"#
+        assert listed_numbers(r#"{"sort":"due_date","team":"OPS","after":"BLD-4"}"#)? == r#"["OPS-1","OPS-2"]"#
+        assert listed_numbers(r#"{"sort":"due_date","team":"BLD","after":"BLD-54"}"#)? == "[]"
+        for arguments in [r#"{"priority":""}"#, r#"{"priority":"Critical"}"#] {
+            let reply = call("list_tickets", arguments)
+            assert refused(reply)?
+            assert reply.contains("a ticket priority is Urgent, High, Medium or Low")
+        }
+        for arguments in [r#"{"due_before":"2026-02-29"}"#, r#"{"due_after":"tomorrow"}"#, r#"{"due_after":""}"#] {
+            let reply = call("list_tickets", arguments)
+            assert refused(reply)?
+            assert reply.contains("a due date is a calendar date written YYYY-MM-DD")
+        }
+        for arguments in [r#"{"sort":""}"#, r#"{"sort":"score"}"#] {
+            let reply = call("list_tickets", arguments)
+            assert refused(reply)?
+            assert reply.contains("sort is number, priority or due_date")
+        }
+    }
+}
+
+test "a team's projects and typed, prioritised, dated and scored tickets are listed filtered and sorted" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert started_project("roof")?
+        assert !refused(added_type("Repair"))?
+        let common = r#""project":"roof","ticket_type":"Repair""#
+        assert !refused(detailed_ticket("BLD", "$common,\"priority\":\"Low\",\"due_date\":\"2027-01-10\",\"score\":10"))?
+        assert !refused(detailed_ticket("BLD", "$common,\"priority\":\"Urgent\",\"due_date\":\"2027-01-20\",\"score\":80"))?
+        assert !refused(detailed_ticket("BLD", "$common,\"priority\":\"High\",\"due_date\":\"2027-03-01\",\"score\":30"))?
+        assert !refused(detailed_ticket("BLD", r#""priority":"Urgent","due_date":"2027-01-05""#))?
+        let filter = r#""team":"BLD","project":"roof","ticket_type":"repair","due_before":"2027-01-31""#
+        assert listed_numbers("{$filter,\"sort\":\"priority\"}")? == r#"["BLD-2","BLD-1"]"#
+        assert listed_numbers("{$filter,\"sort\":\"due_date\"}")? == r#"["BLD-1","BLD-2"]"#
+        assert !refused(change_ticket("BLD-3", r#""due_date":"2027-01-15","priority":"Urgent""#))?
+        let reply = call("list_tickets", "{$filter,\"priority\":\"Urgent\",\"sort\":\"due_date\"}")
+        assert !refused(reply)?
+        assert reply.contains(r#"[{"number":"BLD-3","team":"BLD","title":"Fix it","status":"Backlog","project":"roof","ticket_type":"Repair","priority":"Urgent","due_date":"2027-01-15","score":30},{"number":"BLD-2","team":"BLD","title":"Fix it","status":"Backlog","project":"roof","ticket_type":"Repair","priority":"Urgent","due_date":"2027-01-20","score":80}]"#)
+    }
+}
