@@ -47,6 +47,11 @@ const EXPECTED_TOOLS = {
   list_ticket_types: shape([], ['after']),
   rename_ticket_type: shape(['name', 'new_name']),
   delete_ticket_type: shape(['name']),
+  create_document: shape(['title'], ['body', 'project', 'ticket']),
+  get_document: shape(['id'], ['offset', 'limit']),
+  update_document: shape(['id'], ['title', 'body', 'append']),
+  list_documents: shape([], ['project', 'ticket', 'after']),
+  delete_document: shape(['id']),
 };
 
 function expect(condition, message) {

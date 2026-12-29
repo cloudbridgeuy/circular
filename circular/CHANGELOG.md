@@ -4,6 +4,13 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-29
+
+### Added
+
+- Markdown documents attached to projects or tickets (`GUZ-2335`): `create_document` takes a title and exactly one owner, a `project` or a `ticket`. `get_document` reads the body in chunks of up to 10,000 characters per call using `offset`, `limit` and `next_offset`. `update_document` edits the title, replaces the body, or adds to its end with `append: true`, so long documents can be sent in parts. `list_documents` returns metadata only, keyset-paged, by `project` or `ticket`. `delete_document` removes a document.
+- Storage: new `documents` and `document_seq` SQLite tables.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added
