@@ -4,6 +4,16 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-29
+
+Circular v1 is complete.
+
+### Added
+
+- Attachments (`GUZ-2338`, closing epic `GUZ-2337`): `attach_file` attaches a file to a `ticket` with a `filename`, `content_base64` and optional `content_type`; `list_attachments` lists a ticket's attachments without their content, 50 per page; `get_attachment` returns an attachment and its content by `id`; `delete_attachment` removes both.
+- Limits: a file may be at most 5 MiB (5242880 bytes) decoded. The HTTP body limit stays 64 KiB, except for an `attach_file` call, which may be up to 8 MiB.
+- Storage: file bytes live in the R2 bucket `circular-attachments` (binding `ATTACHMENTS`), which a deployment needs. Metadata lives in the new `attachments` and `attachment_seq` SQLite tables.
+
 ## [0.10.0] - 2026-12-29
 
 ### Changed

@@ -60,6 +60,10 @@ const EXPECTED_TOOLS = {
   remove_blocker: shape(['ticket', 'blocker']),
   list_blockers: shape(['ticket']),
   completion_graph: shape(['ticket'], ['after']),
+  attach_file: shape(['ticket', 'filename', 'content_base64'], ['content_type']),
+  list_attachments: shape(['ticket'], ['after']),
+  get_attachment: shape(['id']),
+  delete_attachment: shape(['id']),
 };
 
 function expect(condition, message) {
