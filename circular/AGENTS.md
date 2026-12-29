@@ -23,6 +23,25 @@ logic.
   writing, so a refused request leaves nothing saved.
 - Too-large data gets a clear error, not a trap.
 
+## Attachments
+
+File bytes live in R2 (binding `ATTACHMENTS`, bucket `circular-attachments`). Metadata lives in SQLite (`attachments`, `attachment_seq`). Blood is synchronous and never sees file bytes, so `src/worker.js` has one narrow byte-shuttling exception. It applies only to `attach_file`, `get_attachment` and `delete_attachment`, behind the same `/mcp` Cloudflare Access JWT and `OWNER_EMAIL` gate as every request.
+
+- The HTTP body limit stays 64 KiB, except for a `tools/call` of `attach_file`, which may be up to 8 MiB.
+- Blood decides everything else: ticket, filename, content type, the 5 MiB (5242880 byte) limit, the `ATT-<seq>` ID and the R2 key `tickets/<ticket>/<id>`. A refusal writes nothing to R2 or SQLite.
+
+### Contract between `worker.js` and Blood
+
+Clients call `attach_file` with `{ticket, filename, content_base64, content_type?}`, as the tool schema says. Blood receives `{ticket, filename, content_type?, size, sha256}`:
+
+- `worker.js` refuses invalid standard base64, removes `content_base64`, and sets `size` (decoded bytes) and `sha256` (64 lowercase hex characters) itself, overwriting anything the client sent.
+- Blood replies to `attach_file`, `get_attachment` and `delete_attachment` with `{id, ticket, filename, content_type, size, sha256, key}`. `list_attachments` replies with `{attachments: [...], after?}` of the same records, 50 per page, and reads no R2 object.
+- After Blood accepts `attach_file`, `worker.js` puts the bytes at `key`. If the put fails, it removes the metadata through `delete_attachment` and returns an error.
+- On `get_attachment`, `worker.js` reads `key` and adds `content_base64` to `structuredContent`. A missing object is an error.
+- On `delete_attachment`, Blood deletes the metadata and `worker.js` then deletes `key`.
+
+`npm run test:attachments` builds the WASM and runs these flows through `worker.js` with in-memory R2 and SQLite.
+
 ## Local commands
 
 Run these from `circular/`, with `blood` on `PATH`. Local only: never log in or deploy.
@@ -33,6 +52,7 @@ Run these from `circular/`, with `blood` on `PATH`. Local only: never log in or 
 | Build the WASM | `npm run build` |
 | Serve on localhost | `npm run dev` |
 | Access tests | `npm run test:auth` |
+| Attachment tests | `npm run test:attachments` |
 | Restart check | `npm run test:restart` |
 
 Cloudflare Access requires `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, and `OWNER_EMAIL` configured for deployed requests. The owner email is matched case-insensitively against the Access assertion email. The restart check sets `LOCAL_ACCESS_BYPASS=1` for loopback requests only; do not configure this variable in Wrangler deployment settings.

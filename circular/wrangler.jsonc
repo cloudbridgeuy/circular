@@ -8,6 +8,7 @@
   "dev": { "host": "127.0.0.1" },
   "vars": { "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "", "OWNER_EMAIL": "" },
   "durable_objects": { "bindings": [{ "name": "CIRCULAR", "class_name": "Circular" }] },
+  "r2_buckets": [{ "binding": "ATTACHMENTS", "bucket_name": "circular-attachments" }],
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Circular"] }],
   "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }]
 }

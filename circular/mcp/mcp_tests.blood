@@ -2024,3 +2024,119 @@ test "GUZ-2329: a multi-team tree is finished in graph order and then stays fini
         assert graph_of("BLD-1")? == settled
     }
 }
+
+@derive(std.Json)
+priv struct ShownAttachment {
+    id: str
+    ticket: str
+    filename: str
+    content_type: str
+    size: u64
+    sha256: str
+    key: str
+}
+
+priv struct AttachmentPage {
+    ids: Vec<str>
+    after: Option<str>
+}
+
+priv fn attach(ticket: str, filename: str, extra: str) -> str needs { Db } {
+    let sha256 = repeated("ab", 32)
+    call("attach_file", "{\"ticket\":\"$ticket\",\"filename\":\"$filename\",\"sha256\":\"$sha256\",$extra}")
+}
+
+priv fn shown_attachment(reply: str) -> str fails { std.json.Bad } {
+    let content = std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?
+    std.json.encode(content.decode<ShownAttachment>()?)
+}
+
+priv fn attachment_as(id: str, filename: str, content_type: str, size: u64) -> str {
+    let sha256 = repeated("ab", 32)
+    "{\"id\":\"$id\",\"ticket\":\"BLD-1\",\"filename\":\"$filename\",\"content_type\":\"$content_type\",\"size\":$size,\"sha256\":\"$sha256\",\"key\":\"tickets/BLD-1/$id\"}"
+}
+
+priv fn attachment_page(arguments: str) -> AttachmentPage needs { Db } fails { std.json.Bad } {
+    let reply = std.bytes.of_str(call("list_attachments", arguments))
+    let content = std.json.Cursor.new(reply).field("result")?.field("structuredContent")?
+    let attachments = content.field("attachments")?.decode<Vec<ShownAttachment>>()?
+    AttachmentPage { ids: [attachment.id.clone() for attachment in attachments], after: content.opt_str("after")? }
+}
+
+priv fn attachment_reference(id: str) -> str {
+    "{\"id\":\"$id\"}"
+}
+
+test "an attachment's metadata is stored, listed in pages of 50, read back and deleted without reusing its ID" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+        assert created("BLD", "Builders")?
+        assert opened("BLD")? == "BLD-1"
+        assert opened("BLD")? == "BLD-2"
+        let first = attach("bld-1", "  notes.txt ", r#""size":12,"content_type":"text/plain""#)
+        assert !refused(first)?
+        let expected = attachment_as("ATT-1", "notes.txt", "text/plain", 12)
+        assert shown_attachment(first)? == expected
+        assert shown_attachment(call("get_attachment", attachment_reference("att-1")))? == expected
+        let name = repeated("𝔅", 255)
+        let ids: Vec<str> = ["ATT-1"]
+        for index in 2..=60 {
+            let reply = attach("BLD-1", name, r#""size":5242880"#)
+            assert !refused(reply)?
+            assert shown_attachment(reply)? == attachment_as("ATT-$index", name, "application/octet-stream", 5242880)
+            ids.push("ATT-$index")
+        }
+        let elsewhere = attach("BLD-2", "empty", r#""size":0"#)
+        assert !refused(elsewhere)?
+        let everything = try Db.run("SELECT * FROM attachments", [])
+        assert everything is .Err(.TooLarge)
+
+        let page_one = attachment_page(r#"{"ticket":"BLD-1"}"#)?
+        assert page_one.ids.len() == 50
+        assert page_one.after.is_some()
+        let page_two = attachment_page("{\"ticket\":\"BLD-1\",\"after\":\"${page_one.after ?? ""}\"}")?
+        assert page_two.after.is_none()
+        let reached = page_one.ids.clone()
+        for id in page_two.ids {
+            reached.push(id.clone())
+        }
+        assert std.json.encode(reached) == std.json.encode(ids)
+
+        assert !refused(call("delete_attachment", attachment_reference("ATT-61")))?
+        assert !refused(call("delete_attachment", attachment_reference("ATT-1")))?
+        assert call("get_attachment", attachment_reference("ATT-1")).contains("attachment ATT-1 does not exist")
+        assert attachment_page(r#"{"ticket":"BLD-1"}"#)?.ids[0] == "ATT-2"
+        assert attachment_page(r#"{"ticket":"BLD-2"}"#)?.ids.is_empty()
+        assert shown_attachment(attach("BLD-1", "again", r#""size":1"#))? == attachment_as("ATT-62", "again", "application/octet-stream", 1)
+    }
+}
+
+test "a bad attachment request or an unknown attachment is refused with nothing saved" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert opened("BLD")? == "BLD-1"
+        let size = r#""size":1"#
+        let unknown = attach("BLD-2", "notes.txt", size)
+        assert refused(unknown)?
+        assert unknown.contains("ticket BLD-2 does not exist")
+        for filename in ["", "   ", "a/b", r"a\\b", r"a\u0000b", r"a\u0001b", r"a\u007fb", repeated("a", 256)] {
+            let reply = attach("BLD-1", filename, size)
+            assert refused(reply)?
+            assert reply.contains("filename")
+        }
+        let oversize = attach("BLD-1", "big.bin", r#""size":5242881"#)
+        assert refused(oversize)?
+        assert oversize.contains("5 MiB")
+        for content_type in ["", "plain", r"text/plain\r\n"] {
+            let reply = attach("BLD-1", "notes.txt", "\"size\":1,\"content_type\":\"$content_type\"")
+            assert refused(reply)?
+            assert reply.contains("content_type")
+        }
+        for tool in ["get_attachment", "delete_attachment"] {
+            let reply = call(tool, attachment_reference("ATT-9"))
+            assert refused(reply)?
+            assert reply.contains("attachment ATT-9 does not exist")
+        }
+        assert attachment_page(r#"{"ticket":"BLD-1"}"#)?.ids.is_empty()
+        assert shown_attachment(attach("BLD-1", "notes.txt", size))? == attachment_as("ATT-1", "notes.txt", "application/octet-stream", 1)
+    }
+}

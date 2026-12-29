@@ -1,0 +1,261 @@
+namespace circular.mcp
+
+priv const ATTACHMENT_PAGE_SIZE: u64 = 50
+
+@derive(std.Json)
+priv struct NewAttachment {
+    ticket: str
+    filename: str
+    content_type: Option<str>
+    size: u64
+    sha256: str
+}
+
+@derive(std.Json)
+priv struct AttachmentReference {
+    id: str
+}
+
+@derive(std.Json)
+priv struct AttachmentFilter {
+    ticket: str
+    after: Option<str>
+}
+
+@derive(std.Json)
+priv struct AttachmentRecord {
+    id: str
+    ticket: str
+    filename: str
+    content_type: str
+    size: u64
+    sha256: str
+    key: str
+}
+
+@derive(std.Json)
+priv struct AttachmentList {
+    attachments: Vec<AttachmentRecord>
+    @std.Json(omit_empty)
+    after: Option<str>
+}
+
+@derive(Copy, Show)
+priv struct InvalidAttachmentAfter {}
+
+@derive(Show)
+priv struct UnknownAttachment {
+    id: circular.lib.core.AttachmentId
+}
+
+priv fn run_attachment_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
+    try {
+        match call.name {
+            "attach_file" => attach_file(call)?,
+            "get_attachment" => get_attachment(call)?,
+            "delete_attachment" => delete_attachment(call)?,
+            _ => list_attachments(call)?,
+        }
+    } catch {
+        circular.lib.core.AttachmentIdError.Malformed => refusal("an attachment ID looks like ATT-1"),
+        circular.lib.core.AttachmentNameError.Blank => refusal("a filename must not be blank"),
+        circular.lib.core.AttachmentNameError.TooLong => refusal("a filename has at most 255 characters"),
+        circular.lib.core.AttachmentNameError.ForbiddenCharacter => refusal("a filename must not contain slashes, backslashes or control characters"),
+        circular.lib.core.ContentTypeError.Malformed => refusal("content_type is a media type such as text/plain, at most 255 characters without control characters"),
+        circular.lib.core.AttachmentSizeError.TooLarge => refusal("a file is at most 5 MiB"),
+        circular.lib.core.AttachmentSha256Error.Malformed => refusal("sha256 must be 64 hexadecimal characters"),
+        circular.lib.core.AttachmentTicketError.Unknown { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} does not exist"),
+        circular.lib.core.AttachmentCreateError.NumbersExhausted => refusal("there are no attachment IDs left"),
+        circular.lib.core.TicketNumberError.Malformed => refusal("a ticket number looks like BLD-1"),
+        UnknownAttachment { id } => refusal("attachment ${circular.lib.core.AttachmentId.to_str(id)} does not exist"),
+        InvalidAttachmentAfter { .. } => refusal("list_attachments: after must be the after value of a previous reply"),
+        StorageError.Failed => refusal("storage failed"),
+        StorageError.TooLarge => refusal("the stored attachments are too large to read"),
+        StorageError.Unreadable => refusal("the stored attachments are unreadable"),
+        std.json.Bad { .. } => refusal("attachment tools need string IDs, tickets, filenames, content types and after values"),
+        mcp.Error { .. } => refusal("the result could not be encoded"),
+    }
+}
+
+priv fn attach_file(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TicketNumberError,
+    circular.lib.core.AttachmentNameError,
+    circular.lib.core.ContentTypeError,
+    circular.lib.core.AttachmentSizeError,
+    circular.lib.core.AttachmentSha256Error,
+    circular.lib.core.AttachmentTicketError,
+    circular.lib.core.AttachmentCreateError,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<NewAttachment>()?
+    let ticket = circular.lib.core.TicketNumber.parse(arguments.ticket)?
+    let name = circular.lib.core.AttachmentName.parse(arguments.filename)?
+    let content_type = if arguments.content_type is .Some(raw) {
+        circular.lib.core.ContentType.parse(raw)?
+    } else {
+        circular.lib.core.ContentType.octet_stream()
+    }
+    let size = circular.lib.core.AttachmentSize.parse(arguments.size)?
+    let sha256 = circular.lib.core.AttachmentSha256.parse(arguments.sha256)?
+    let tickets = owning_tickets(circular.lib.core.DocumentOwner.Ticket { number: ticket.clone() })?
+    ensure_attachment_schema()?
+    let last = last_attachment_sequence()?
+    let attachment = circular.lib.core.Attachment.create(last, move ticket, move name, move content_type, size, move sha256, tickets)?
+    let record = attachment_record(attachment)
+    let sequence = "${circular.lib.core.AttachmentId.seq(attachment.id)}"
+    let _ = Db.run(
+        "INSERT INTO attachments (seq, ticket, filename, content_type, size, sha256) VALUES (CAST(? AS INTEGER), ?, ?, ?, CAST(? AS INTEGER), ?)",
+        [
+            sequence.clone(),
+            record.ticket.clone(),
+            record.filename.clone(),
+            record.content_type.clone(),
+            "${record.size}",
+            record.sha256.clone(),
+        ],
+    )?
+    let _ = Db.run(
+        "INSERT INTO attachment_seq (scope, last) VALUES ('attachments', ?) ON CONFLICT (scope) DO UPDATE SET last = excluded.last",
+        [sequence],
+    )?
+    mcp.Tool.Result.structured(record)?
+}
+
+priv fn get_attachment(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.AttachmentIdError,
+    UnknownAttachment,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<AttachmentReference>()?
+    let id = circular.lib.core.AttachmentId.parse(arguments.id)?
+    ensure_attachment_schema()?
+    mcp.Tool.Result.structured(attachment_record(stored_attachment(move id)?))?
+}
+
+priv fn delete_attachment(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.AttachmentIdError,
+    UnknownAttachment,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<AttachmentReference>()?
+    let id = circular.lib.core.AttachmentId.parse(arguments.id)?
+    ensure_attachment_schema()?
+    let attachment = stored_attachment(move id)?
+    let _ = Db.run("DELETE FROM attachments WHERE seq = CAST(? AS INTEGER)", ["${circular.lib.core.AttachmentId.seq(attachment.id)}"])?
+    mcp.Tool.Result.structured(attachment_record(attachment))?
+}
+
+priv fn list_attachments(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TicketNumberError,
+    circular.lib.core.AttachmentTicketError,
+    InvalidAttachmentAfter,
+    UnknownAttachment,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<AttachmentFilter>()?
+    let ticket = circular.lib.core.TicketNumber.parse(arguments.ticket)?
+    let position: u64 = if arguments.after is .Some(raw) { attachment_position(raw)? } else { 0 }
+    let tickets = owning_tickets(circular.lib.core.DocumentOwner.Ticket { number: ticket.clone() })?
+    circular.lib.core.Attachment.require_ticket(ticket, tickets)?
+    ensure_attachment_schema()?
+    let rows = Db.run(
+        "SELECT CAST(seq AS TEXT) FROM attachments WHERE ticket = ? AND seq > CAST(? AS INTEGER) ORDER BY seq ASC LIMIT ${ATTACHMENT_PAGE_SIZE + 1}",
+        [circular.lib.core.TicketNumber.to_str(ticket), "$position"],
+    )?
+    let attachments: Vec<AttachmentRecord> = []
+    let after: Option<str> = .None
+    for row in rows {
+        if row.len() != 1 {
+            fail StorageError.Unreadable
+        }
+        if attachments.len() == ATTACHMENT_PAGE_SIZE {
+            after = .Some(attachments[attachments.len() - 1].id.clone())
+            break
+        }
+        attachments.push(attachment_record(stored_attachment(stored_attachment_id(row[0])?)?))
+    }
+    mcp.Tool.Result.structured(AttachmentList { attachments, after })?
+}
+
+priv fn attachment_record(attachment: circular.lib.core.Attachment) -> AttachmentRecord {
+    AttachmentRecord {
+        id: circular.lib.core.AttachmentId.to_str(attachment.id),
+        ticket: circular.lib.core.TicketNumber.to_str(attachment.ticket),
+        filename: circular.lib.core.AttachmentName.as_str(attachment.name).to_owned(),
+        content_type: circular.lib.core.ContentType.as_str(attachment.content_type).to_owned(),
+        size: circular.lib.core.AttachmentSize.bytes(attachment.size),
+        sha256: circular.lib.core.AttachmentSha256.as_str(attachment.sha256).to_owned(),
+        key: circular.lib.core.Attachment.storage_key(attachment),
+    }
+}
+
+priv fn attachment_position(raw: str) -> u64 fails { InvalidAttachmentAfter } {
+    try { circular.lib.core.AttachmentId.seq(circular.lib.core.AttachmentId.parse(raw)?) } catch {
+        circular.lib.core.AttachmentIdError.Malformed => fail InvalidAttachmentAfter {},
+    }
+}
+
+priv fn ensure_attachment_schema() needs { Db } fails { StorageError } {
+    let _ = Db.run("CREATE TABLE IF NOT EXISTS attachments (seq INTEGER PRIMARY KEY, ticket TEXT NOT NULL, filename TEXT NOT NULL, content_type TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL)", [])?
+    let _ = Db.run("CREATE TABLE IF NOT EXISTS attachment_seq (scope TEXT PRIMARY KEY, last TEXT NOT NULL)", [])?
+}
+
+priv fn last_attachment_sequence() -> u64 needs { Db } fails { StorageError } {
+    let rows = Db.run("SELECT last FROM attachment_seq WHERE scope = 'attachments'", [])?
+    if rows.is_empty() {
+        return 0
+    }
+    if rows[0].len() != 1 {
+        fail StorageError.Unreadable
+    }
+    stored_count(rows[0][0])?
+}
+
+priv fn stored_attachment(move id: circular.lib.core.AttachmentId) -> circular.lib.core.Attachment needs { Db } fails {
+    UnknownAttachment,
+    StorageError,
+} {
+    let rows = Db.run(
+        "SELECT ticket, filename, content_type, CAST(size AS TEXT), sha256 FROM attachments WHERE seq = CAST(? AS INTEGER)",
+        ["${circular.lib.core.AttachmentId.seq(id)}"],
+    )?
+    if rows.is_empty() {
+        fail UnknownAttachment { id }
+    }
+    if rows[0].len() != 5 {
+        fail StorageError.Unreadable
+    }
+    let size = stored_count(rows[0][3])?
+    try {
+        circular.lib.core.Attachment {
+            id,
+            ticket: circular.lib.core.TicketNumber.parse(rows[0][0])?,
+            name: circular.lib.core.AttachmentName.parse(rows[0][1])?,
+            content_type: circular.lib.core.ContentType.parse(rows[0][2])?,
+            size: circular.lib.core.AttachmentSize.parse(size)?,
+            sha256: circular.lib.core.AttachmentSha256.parse(rows[0][4])?,
+        }
+    } catch {
+        circular.lib.core.TicketNumberError.Malformed => fail StorageError.Unreadable,
+        circular.lib.core.AttachmentNameError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.AttachmentNameError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.AttachmentNameError.ForbiddenCharacter => fail StorageError.Unreadable,
+        circular.lib.core.ContentTypeError.Malformed => fail StorageError.Unreadable,
+        circular.lib.core.AttachmentSizeError.TooLarge => fail StorageError.Unreadable,
+        circular.lib.core.AttachmentSha256Error.Malformed => fail StorageError.Unreadable,
+    }
+}
+
+priv fn stored_attachment_id(sequence: str) -> circular.lib.core.AttachmentId fails { StorageError } {
+    try { circular.lib.core.AttachmentId.parse("ATT-$sequence")? } catch {
+        circular.lib.core.AttachmentIdError.Malformed => fail StorageError.Unreadable,
+    }
+}

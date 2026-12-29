@@ -41,6 +41,8 @@ priv fn serve(request: [u8]) -> Vec<u8> needs { Db } fails { mcp.Error } {
                     run_blocker_tool(call)
                 } else if call.name == "completion_graph" {
                     run_graph_tool(call)
+                } else if call.name == "attach_file" || call.name == "list_attachments" || call.name == "get_attachment" || call.name == "delete_attachment" {
+                    run_attachment_tool(call)
                 } else {
                     run_tool(call)
                 }
@@ -138,6 +140,18 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
     let completion_graph_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"ticket":{"type":"string","description":"a ticket number such as BLD-1"},"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}},"required":["ticket"]}"#,
     )?
+    let attach_file_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"ticket":{"type":"string","description":"a ticket number such as BLD-1"},"filename":{"type":"string","description":"1 to 255 characters without slashes or control characters"},"content_base64":{"type":"string","description":"the file bytes in standard base64, at most 5 MiB decoded"},"content_type":{"type":"string","description":"a media type; application/octet-stream by default"}},"required":["ticket","filename","content_base64"]}"#,
+    )?
+    let list_attachments_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"ticket":{"type":"string","description":"a ticket number such as BLD-1"},"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}},"required":["ticket"]}"#,
+    )?
+    let get_attachment_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"id":{"type":"string","description":"an attachment ID such as ATT-1"}},"required":["id"]}"#,
+    )?
+    let delete_attachment_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"id":{"type":"string","description":"an attachment ID such as ATT-1"}},"required":["id"]}"#,
+    )?
     let catalog = mcp.Catalog.new(
         mcp.Catalog.Spec {
             tools: [
@@ -168,6 +182,10 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
                 mcp.Tool.new("remove_blocker", "Remove a blocker from a ticket.", move remove_blocker_schema),
                 mcp.Tool.new("list_blockers", "List the tickets that block a ticket and the tickets it blocks.", move list_blockers_schema),
                 mcp.Tool.new("completion_graph", "List everything a ticket needs to be completed, prerequisites first, at most 50 tickets per call.", move completion_graph_schema),
+                mcp.Tool.new("attach_file", "Attach a file of at most 5 MiB to a ticket.", move attach_file_schema),
+                mcp.Tool.new("list_attachments", "List the attachments of a ticket without their content, at most 50 per call.", move list_attachments_schema),
+                mcp.Tool.new("get_attachment", "Read an attachment and its content by its ID.", move get_attachment_schema),
+                mcp.Tool.new("delete_attachment", "Delete an attachment and its content.", move delete_attachment_schema),
             ],
         },
     )?

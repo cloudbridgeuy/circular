@@ -1,0 +1,209 @@
+namespace circular.lib.core
+
+@derive(Eq, Show)
+pub struct AttachmentId {
+    priv seq: u64
+}
+
+@derive(Eq, Show)
+pub struct AttachmentName {
+    priv text: str
+}
+
+@derive(Eq, Show)
+pub struct ContentType {
+    priv text: str
+}
+
+@derive(Copy, Eq, Show)
+pub struct AttachmentSize {
+    priv bytes: u64
+}
+
+@derive(Eq, Show)
+pub struct AttachmentSha256 {
+    priv hex: str
+}
+
+pub struct Attachment {
+    pub id: AttachmentId
+    pub ticket: TicketNumber
+    pub name: AttachmentName
+    pub content_type: ContentType
+    pub size: AttachmentSize
+    pub sha256: AttachmentSha256
+}
+
+@derive(Copy, Show)
+pub enum AttachmentIdError {
+    Malformed
+}
+
+@derive(Copy, Show)
+pub enum AttachmentNameError {
+    Blank
+    TooLong
+    ForbiddenCharacter
+}
+
+@derive(Copy, Show)
+pub enum ContentTypeError {
+    Malformed
+}
+
+@derive(Copy, Show)
+pub enum AttachmentSizeError {
+    TooLarge
+}
+
+@derive(Copy, Show)
+pub enum AttachmentSha256Error {
+    Malformed
+}
+
+@derive(Show)
+pub enum AttachmentTicketError {
+    Unknown { number: TicketNumber }
+}
+
+@derive(Copy, Show)
+pub enum AttachmentCreateError {
+    NumbersExhausted
+}
+
+pub const ATTACHMENT_NAME_LIMIT: u64 = 255
+
+pub const CONTENT_TYPE_LIMIT: u64 = 255
+
+pub const ATTACHMENT_SIZE_LIMIT: u64 = 5242880
+
+pub const DEFAULT_CONTENT_TYPE: str = "application/octet-stream"
+
+priv fn is_control(byte: u8) -> bool {
+    byte < 32 || byte == 127
+}
+
+pub fn AttachmentId.parse(raw: str) -> AttachmentId fails { AttachmentIdError } {
+    let parts = raw.split("-")
+    if parts.len() != 2 || std.text.ascii_lower_str(parts[0]) != "att" {
+        fail AttachmentIdError.Malformed
+    }
+    for i in 0..parts[1].len() {
+        if !std.text.is_ascii_digit(parts[1].byte(i)) {
+            fail AttachmentIdError.Malformed
+        }
+    }
+    try {
+        let seq = std.num.parse_u64(parts[1])?
+        if seq == 0 {
+            fail AttachmentIdError.Malformed
+        }
+        AttachmentId { seq }
+    } catch {
+        AttachmentIdError.Malformed => fail AttachmentIdError.Malformed,
+        std.Malformed { .. } => fail AttachmentIdError.Malformed,
+        std.Overflow { .. } => fail AttachmentIdError.Malformed,
+    }
+}
+
+pub fn AttachmentId.seq(id: AttachmentId) -> u64 {
+    id.seq
+}
+
+pub fn AttachmentId.to_str(id: AttachmentId) -> str {
+    "ATT-${id.seq}"
+}
+
+pub fn AttachmentName.parse(raw: str) -> AttachmentName fails { AttachmentNameError } {
+    let text = raw.trim()
+    if text.is_empty() {
+        fail AttachmentNameError.Blank
+    }
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if is_control(byte) || byte == '/' || byte == '\\' {
+            fail AttachmentNameError.ForbiddenCharacter
+        }
+    }
+    if code_points(text) > ATTACHMENT_NAME_LIMIT {
+        fail AttachmentNameError.TooLong
+    }
+    AttachmentName { text }
+}
+
+pub fn AttachmentName.as_str(name: AttachmentName) -> view str {
+    name.text
+}
+
+pub fn ContentType.parse(raw: str) -> ContentType fails { ContentTypeError } {
+    if !raw.contains("/") || code_points(raw) > CONTENT_TYPE_LIMIT {
+        fail ContentTypeError.Malformed
+    }
+    for i in 0..raw.len() {
+        if is_control(raw.byte(i)) {
+            fail ContentTypeError.Malformed
+        }
+    }
+    ContentType { text: raw.clone() }
+}
+
+pub fn ContentType.octet_stream() -> ContentType {
+    ContentType { text: DEFAULT_CONTENT_TYPE.clone() }
+}
+
+pub fn ContentType.as_str(content_type: ContentType) -> view str {
+    content_type.text
+}
+
+pub fn AttachmentSize.parse(bytes: u64) -> AttachmentSize fails { AttachmentSizeError } {
+    if bytes > ATTACHMENT_SIZE_LIMIT {
+        fail AttachmentSizeError.TooLarge
+    }
+    AttachmentSize { bytes }
+}
+
+pub fn AttachmentSize.bytes(size: AttachmentSize) -> u64 {
+    size.bytes
+}
+
+pub fn AttachmentSha256.parse(raw: str) -> AttachmentSha256 fails { AttachmentSha256Error } {
+    if raw.len() != 64 {
+        fail AttachmentSha256Error.Malformed
+    }
+    for i in 0..raw.len() {
+        if !std.text.is_ascii_hexdigit(raw.byte(i)) {
+            fail AttachmentSha256Error.Malformed
+        }
+    }
+    AttachmentSha256 { hex: std.text.ascii_lower_str(raw) }
+}
+
+pub fn AttachmentSha256.as_str(sha256: AttachmentSha256) -> view str {
+    sha256.hex
+}
+
+pub fn Attachment.require_ticket(ticket: TicketNumber, tickets: [TicketNumber]) -> () fails { AttachmentTicketError } {
+    if !has_ticket(tickets, ticket) {
+        fail AttachmentTicketError.Unknown { number: ticket.clone() }
+    }
+}
+
+pub fn Attachment.create(
+    last: u64,
+    move ticket: TicketNumber,
+    move name: AttachmentName,
+    move content_type: ContentType,
+    size: AttachmentSize,
+    move sha256: AttachmentSha256,
+    tickets: [TicketNumber],
+) -> Attachment fails { AttachmentTicketError, AttachmentCreateError } {
+    Attachment.require_ticket(ticket, tickets)?
+    if last == std.u64.MAX {
+        fail AttachmentCreateError.NumbersExhausted
+    }
+    Attachment { id: AttachmentId { seq: last + 1 }, ticket, name, content_type, size, sha256 }
+}
+
+pub fn Attachment.storage_key(attachment: Attachment) -> str {
+    "tickets/${TicketNumber.to_str(attachment.ticket)}/${AttachmentId.to_str(attachment.id)}"
+}
