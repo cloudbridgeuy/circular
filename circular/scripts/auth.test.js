@@ -161,3 +161,39 @@ test('AC4: bypass is restricted to explicitly flagged loopback', async context =
   if ('LOCAL_ACCESS_BYPASS' in (wrangler.vars ?? {})) result.failures.push('deployment config contains bypass');
   assert.deepEqual(result.failures, []);
 });
+
+for (const [method, path] of [['GET', '/'], ['HEAD', '/'], ['GET', '/style.css'], ['GET', '/script.js']]) {
+  test(`unauthenticated ${method} ${path} forwards the original request to assets`, async () => {
+    const request = new Request(`https://service.example${path}`, { method });
+    const response = new Response('asset');
+    let forwarded;
+    const env = {
+      ASSETS: { fetch(input) { forwarded = input; return response; } },
+      get CIRCULAR() { throw new Error('CIRCULAR touched'); },
+      get ATTACHMENTS() { throw new Error('ATTACHMENTS touched'); },
+    };
+    assert.equal(await worker.fetch(request, env), response, `${method} ${path}`);
+    assert.equal(forwarded, request, `${method} ${path}`);
+  });
+}
+
+test('unauthenticated MCP and non-read requests deny before accessing bindings', async () => {
+  for (const [method, path] of [['GET', '/mcp'], ['POST', '/mcp'], ['HEAD', '/mcp'], ['GET', '/mcp/other'], ['POST', '/'], ['PUT', '/index.html'], ['DELETE', '/']]) {
+    const env = {
+      get ASSETS() { throw new Error('ASSETS touched'); },
+      get CIRCULAR() { throw new Error('CIRCULAR touched'); },
+      get ATTACHMENTS() { throw new Error('ATTACHMENTS touched'); },
+    };
+    const response = await worker.fetch(new Request(`https://service.example${path}`, { method }), env);
+    assert.equal(response.status, 403, `${method} ${path}`);
+  }
+});
+
+test('missing assets binding denies static reads', async () => {
+  const env = {
+    get CIRCULAR() { throw new Error('CIRCULAR touched'); },
+    get ATTACHMENTS() { throw new Error('ATTACHMENTS touched'); },
+  };
+  const response = await worker.fetch(new Request('https://service.example/'), env);
+  assert.equal(response.status, 403);
+});

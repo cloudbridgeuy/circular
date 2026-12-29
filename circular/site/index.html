@@ -12,15 +12,15 @@
 <body>
 <header class="site-header">
 <div class="container header-inner">
-<a class="brand" href="index.html" aria-label="circular home">
+<a class="brand" href="/" aria-label="circular home">
 <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><path fill-rule="evenodd" d="M15 1a14 14 0 1 1 0 28 14 14 0 0 1 0-28Zm0 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>
 <span>circular</span>
 </a>
 <nav class="site-nav" aria-label="Main navigation">
 <a href="#how-it-works">How it works</a>
-<a href="#tools">Tools</a>
-<a href="#architecture">Architecture</a>
 <a href="#connect">Connect</a>
+<a href="#architecture">Architecture</a>
+<a href="docs/index.html">Documentation</a>
 </nav>
 <button class="theme-toggle" type="button" hidden aria-label="Switch to dark theme">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -34,10 +34,10 @@
 <div class="hero-copy">
 <p class="eyebrow">Blood WASM + Cloudflare Workers · v1.0.0</p>
 <h1>Issue tracking for coding agents<span class="accent">.</span></h1>
-<p class="hero-description"><strong class="accent">31&nbsp;MCP&nbsp;tools</strong> and zero frontend UI. A pure functional core in Blood <code>0.0.25</code>, compiled to WebAssembly, runs in one SQLite Durable Object with an R2 bucket, behind Cloudflare Access OAuth.</p>
+<p class="hero-description">Circular gives coding agents 31 MCP tools to track work, resolve dependencies, and finish tickets in the right order.</p>
 <div class="actions">
 <a class="button" href="#connect">Connect an agent <svg class="arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 8h11M9 4l4 4-4 4"/></svg></a>
-<a class="button button-outline" href="#tools">Browse the tools <svg class="arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 8h11M9 4l4 4-4 4"/></svg></a>
+<a class="button button-outline" href="docs/index.html">Read the docs <svg class="arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 8h11M9 4l4 4-4 4"/></svg></a>
 </div>
 </div>
 <figure class="comparison"><figcaption><span class="technical">Agent view / completion_graph</span><span>Prerequisites first</span></figcaption>
@@ -49,7 +49,7 @@
 </section>
 <section class="section ruled" id="how-it-works">
 <div class="container">
-<div class="section-heading"><div><p class="eyebrow">01 / How it works</p><h2>How it works<span class="accent">.</span></h2></div><p>An agent records work, asks what has to happen first, and finishes only when nothing is left open. In this example, BLD-2 and OPS-1 are then added as blockers of BLD-1.</p></div>
+<div class="section-heading"><div><p class="eyebrow">01 / How it works</p><h2>Work in dependency order<span class="accent">.</span></h2></div><p>An agent records work, asks what has to happen first, and finishes only when nothing is left open. In this example, BLD-2 and OPS-1 are then added as blockers of BLD-1.</p></div>
 <div class="steps">
 <article><div><span class="number">01 / CREATE</span><h3>Create a ticket</h3><p><code>create_ticket</code> numbers the ticket within its team.</p></div><div><div class="code-wrap"><div class="code-label">JSON-RPC REQUEST</div><pre tabindex="0"><code class="language-json">{
   <span class="hl-key">"jsonrpc"</span>: <span class="hl-string">"2.0"</span>,
@@ -101,103 +101,37 @@
 </div>
 </div>
 </section>
-<section class="section ruled" id="tools">
+<section class="section ruled" id="connect">
 <div class="container">
-<div class="section-heading"><div><p class="eyebrow">02 / 31 tools by domain</p><h2>31 tools by domain<span class="accent">.</span></h2></div><p>Everything goes through MCP. There is no web interface to keep in step.</p></div>
-<div class="feature-list">
-<article>
-<span class="number">01</span>
-<div>
-<h3>Teams</h3>
-<p>Group tickets under a 2 to 5 letter key. Ticket numbers count up per team.</p>
-<code>create_team · list_teams</code>
-</div>
-</article>
-<article>
-<span class="number">02</span>
-<div>
-<h3>Tickets and metadata</h3>
-<p>Track status, priority, due date and score. Filter the list, and sort it by number, priority or due date.</p>
-<code>create_ticket · get_ticket · update_ticket · list_tickets</code>
-</div>
-</article>
-<article>
-<span class="number">03</span>
-<div>
-<h3>Projects</h3>
-<p>Collect tickets from any team under one project.</p>
-<code>create_project · get_project · update_project · list_projects</code>
-</div>
-</article>
-<article>
-<span class="number">04</span>
-<div>
-<h3>Configurable ticket types</h3>
-<p>Start with Epic, Ticket, Task, Subtask and Bug, then change the set. A type in use cannot be deleted.</p>
-<code>create_ticket_type · rename_ticket_type · delete_ticket_type · list_ticket_types</code>
-</div>
-</article>
-<article>
-<span class="number">05</span>
-<div>
-<h3>Documents</h3>
-<p>Keep Markdown on a project or ticket. Read long documents in chunks and write them in parts with append.</p>
-<code>create_document · get_document · update_document · delete_document · list_documents</code>
-</div>
-</article>
-<article>
-<span class="number">06</span>
-<div>
-<h3>Comments</h3>
-<p>Leave Markdown comments on a ticket, listed oldest first.</p>
-<code>add_comment · edit_comment · delete_comment · list_comments</code>
-</div>
-</article>
-<article>
-<span class="number">07</span>
-<div>
-<h3>Blockers and completion graph</h3>
-<p>Link blockers across teams, refuse cycles and see prerequisites in order. A ticket with open work cannot be Done.</p>
-<code>add_blocker · remove_blocker · list_blockers · completion_graph</code>
-</div>
-</article>
-<article>
-<span class="number">08</span>
-<div>
-<h3>File attachments</h3>
-<p>Attach files of up to 5 MiB, stored in Cloudflare R2.</p>
-<code>attach_file · list_attachments · get_attachment · delete_attachment</code>
-</div>
-</article>
+<div class="section-heading"><div><p class="eyebrow">02 / Connect</p><h2>Connect with mcptools<span class="accent">.</span></h2></div><div><p>Add Circular as an OAuth upstream. Access is limited to the deployment owner’s account.</p><p><a class="text-link" href="https://mcptools.cloudbridge.uy/docs/gateway.html">mcptools gateway guide →</a><br><a class="text-link" href="docs/index.html">Circular documentation →</a></p></div></div>
+<div class="steps">
+<article><div><span class="number">01 / CONFIGURE</span><h3>Add the upstream</h3><p>Add this block to <code>~/.config/mcptools/config.toml</code>. Use <code>mcptools config path</code> to find the active config file.</p></div><div><div class="code-wrap"><div class="code-label">CONFIG.TOML <button class="copy" type="button" hidden aria-live="polite">Copy</button></div><pre tabindex="0"><code class="language-toml">[[gateway.upstreams]]
+prefix = <span class="hl-string">"circular"</span>
+url = <span class="hl-string">"https://circular.cloudbridge.uy/mcp"</span>
+auth = <span class="hl-string">"oauth"</span></code></pre></div></div></article>
+<article><div><span class="number">02 / LOG IN</span><h3>Sign in</h3><p>Complete the Cloudflare Access login in your browser, then restart your MCP client.</p></div><div><div class="code-wrap"><div class="code-label">TERMINAL <button class="copy" type="button" hidden aria-live="polite">Copy</button></div><pre tabindex="0"><code class="language-shell">mcptools gateway login circular</code></pre></div></div></article>
 </div>
 </div>
 </section>
 <section class="section ruled" id="architecture">
 <div class="container">
-<div class="section-heading"><div><p class="eyebrow">03 / Architecture &amp; Connect</p><h2>Architecture<span class="accent">.</span></h2></div><p>A functional core and an imperative shell. The rules are pure, and everything that touches the outside world stays at the edge.</p></div>
+<div class="section-heading"><div><p class="eyebrow">03 / Architecture</p><h2>Pure rules. Durable state<span class="accent">.</span></h2></div><p>A functional core and an imperative shell. The rules are pure, and everything that touches the outside world stays at the edge.</p></div>
 <div class="steps">
 <article><div><span class="number">CORE</span><h3><code>lib/core</code></h3></div><p>Pure rules over algebraic data types: parsing domain values, cycle detection, completion order and Done protection. No capabilities, no I/O.</p></article>
 <article><div><span class="number">SHELL</span><h3><code>mcp</code></h3></div><p>The Blood shell for MCP, JSON and SQLite. It parses raw input into core types and saves nothing when it refuses a request.</p></article>
 <article><div><span class="number">ADAPTER</span><h3><code>src/</code></h3></div><p>A thin JavaScript layer for Workers. It loads the WASM, runs SQL in the Durable Object, moves attachment bytes to R2 and verifies the Cloudflare Access login.</p></article>
 </div>
-<div class="subsection" id="connect"><h3>Connect with mcptools</h3><p>Add Circular as an OAuth upstream. Access is limited to the deployment owner’s account.</p></div>
-<div class="steps">
-<article><div><span class="number">01 / CONFIGURE</span><h3>Add the upstream</h3><p>Find the config file with <code>mcptools config path</code> and add this block.</p></div><div><div class="code-wrap"><div class="code-label">CONFIG.TOML <button class="copy" type="button" hidden>Copy</button></div><pre tabindex="0"><code class="language-toml">[[gateway.upstreams]]
-prefix = <span class="hl-string">"circular"</span>
-url = <span class="hl-string">"https://circular.cloudbridge.uy/mcp"</span>
-auth = <span class="hl-string">"oauth"</span></code></pre></div></div></article>
-<article><div><span class="number">02 / LOG IN</span><h3>Sign in</h3><p>Complete the Cloudflare Access login in your browser, then restart your MCP client.</p></div><div><div class="code-wrap"><div class="code-label">TERMINAL <button class="copy" type="button" hidden>Copy</button></div><pre tabindex="0"><code class="language-shell">mcptools gateway login circular</code></pre></div></div></article>
-</div>
+
 </div>
 </section>
 </main>
 <footer class="site-footer">
 <div class="container footer-inner">
-<a class="brand" href="index.html">
+<a class="brand" href="/">
 <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><path fill-rule="evenodd" d="M15 1a14 14 0 1 1 0 28 14 14 0 0 1 0-28Zm0 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>circular</a>
 <span>v1.0.0</span>
 <div>
-<a href="#tools">31 tools</a>
+<a href="docs/index.html">Documentation</a>
 <a href="#connect">Connect</a>
 </div>
 </div>

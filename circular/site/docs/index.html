@@ -1,0 +1,608 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Documentation — Circular</title>
+    <meta name="description" content="Circular MCP tool reference and connection guide.">
+    <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/manual.css">
+    <script src="/script.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="/" aria-label="circular home">
+          <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><path fill-rule="evenodd" d="M15 1a14 14 0 1 1 0 28 14 14 0 0 1 0-28Zm0 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>
+          <span>circular</span>
+        </a>
+        <nav class="site-nav" aria-label="Main navigation">
+          <a href="/#how-it-works">How it works</a>
+          <a href="/#connect">Connect</a>
+          <a href="/#architecture">Architecture</a>
+          <a href="/docs/index.html">Documentation</a>
+        </nav>
+        <button class="theme-toggle" type="button" hidden aria-label="Switch to dark theme">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="container manual">
+      <aside class="manual-nav">
+        <details open>
+          <summary>On this page</summary>
+          <nav aria-label="Documentation sections">
+            <a href="#connection">Connection</a>
+            <a href="#teams">Teams</a>
+            <a href="#tickets">Tickets</a>
+            <a href="#projects">Projects</a>
+            <a href="#ticket-types">Ticket types</a>
+            <a href="#documents">Documents</a>
+            <a href="#comments">Comments</a>
+            <a href="#dependencies">Dependencies</a>
+            <a href="#attachments">Attachments</a>
+          </nav>
+        </details>
+      </aside>
+      <div class="manual-content">
+        <p class="eyebrow">Circular / Documentation · v1.0.0</p>
+        <h1>Work with<br>Circular<span class="accent">.</span></h1>
+        <p class="manual-lead">A reference for connecting your agent and using all 31 tools to track work, documents, and dependencies.</p>
+        <section class="manual-section" id="connection">
+          <p class="number">01 / GET STARTED</p>
+          <h2>Connect an agent<span class="accent">.</span></h2>
+          <p>Access is limited to the deployment owner’s account. Add Circular as an OAuth upstream in <code>~/.config/mcptools/config.toml</code>. Use <code>mcptools config path</code> to find the active file.</p>
+          <div class="code-wrap">
+            <div class="code-label">CONFIG.TOML <button class="copy" type="button" hidden aria-live="polite">Copy</button></div>
+            <pre tabindex="0">
+<code>[[gateway.upstreams]]
+prefix = "circular"
+url = "https://circular.cloudbridge.uy/mcp"
+auth = "oauth"</code>
+</pre>
+          </div>
+          <p>Sign in through Cloudflare Access, then restart your MCP client.</p>
+          <div class="code-wrap">
+            <div class="code-label">TERMINAL <button class="copy" type="button" hidden aria-live="polite">Copy</button></div>
+            <pre tabindex="0">
+<code>mcptools gateway login circular</code>
+</pre>
+          </div>
+          <p><a class="manual-link" href="https://mcptools.cloudbridge.uy/docs/gateway.html">Read the mcptools gateway guide →</a></p>
+          <p class="manual-note">HTTP request bodies are limited to 64 KiB, except <code>attach_file</code> calls, which may be up to 8 MiB. Attachment content is limited to 5 MiB decoded.</p>
+        </section>
+        <section class="manual-section" id="teams">
+          <p class="number">02 / REFERENCE</p>
+          <h2>Teams<span class="accent">.</span></h2>
+          <article class="tool" id="create_team">
+            <h3><a href="#create_team"><code>create_team</code></a></h3>
+            <p>Create a team.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>key</code></td><td>string</td><td>Required</td><td>2 to 5 ASCII letters.</td></tr>
+                  <tr><td><code>name</code></td><td>string</td><td>Required</td><td>—</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="list_teams">
+            <h3><a href="#list_teams"><code>list_teams</code></a></h3>
+            <p>List teams ordered by key, at most 50 per call.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>after</code></td><td>string</td><td>Optional</td><td>Use the <code>after</code> value from the previous response to get the next page.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+        <section class="manual-section" id="tickets">
+          <p class="number">03 / REFERENCE</p>
+          <h2>Tickets<span class="accent">.</span></h2>
+          <article class="tool" id="create_ticket">
+            <h3><a href="#create_ticket"><code>create_ticket</code></a></h3>
+            <p>Create a ticket in a team.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>team</code></td><td>string</td><td>Required</td><td>The team key.</td></tr>
+                  <tr><td><code>title</code></td><td>string</td><td>Required</td><td>—</td></tr>
+                  <tr><td><code>description</code></td><td>string</td><td>Optional</td><td>—</td></tr>
+                  <tr><td><code>project</code></td><td>string</td><td>Optional</td><td>A project key.</td></tr>
+                  <tr><td><code>ticket_type</code></td><td>string</td><td>Optional</td><td>A ticket type name.</td></tr>
+                  <tr><td><code>priority</code></td><td>string</td><td>Optional</td><td>Use Urgent, High, Medium, or Low.</td></tr>
+                  <tr><td><code>due_date</code></td><td>string</td><td>Optional</td><td>A calendar date written YYYY-MM-DD.</td></tr>
+                  <tr><td><code>score</code></td><td>integer</td><td>Optional</td><td>1 to 100.</td></tr>
+                  <tr><td><code>parent</code></td><td>string</td><td>Optional</td><td>The ticket number of the parent ticket.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="get_ticket">
+            <h3><a href="#get_ticket"><code>get_ticket</code></a></h3>
+            <p>Read a ticket by its number.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>number</code></td><td>string</td><td>Required</td><td>A ticket number such as BLD-1.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="update_ticket">
+            <h3><a href="#update_ticket"><code>update_ticket</code></a></h3>
+            <p>Change the title, description, status, project, type, priority, due date, score or parent of a ticket.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>number</code></td><td>string</td><td>Required</td><td>A ticket number such as BLD-1.</td></tr>
+                  <tr><td><code>title</code></td><td>string</td><td>Optional</td><td>—</td></tr>
+                  <tr><td><code>description</code></td><td>string</td><td>Optional</td><td>—</td></tr>
+                  <tr><td><code>status</code></td><td>string</td><td>Optional</td><td>Use Backlog, Todo, In Progress, Done, or Canceled.</td></tr>
+                  <tr><td><code>project</code></td><td>string</td><td>Optional</td><td>A project key, or an empty string to remove the ticket from its project.</td></tr>
+                  <tr><td><code>ticket_type</code></td><td>string</td><td>Optional</td><td>A ticket type name, or an empty string to remove the type.</td></tr>
+                  <tr><td><code>priority</code></td><td>string</td><td>Optional</td><td>Use Urgent, High, Medium, or Low, or an empty string to remove the priority.</td></tr>
+                  <tr><td><code>due_date</code></td><td>string</td><td>Optional</td><td>A calendar date written YYYY-MM-DD, or an empty string to remove it.</td></tr>
+                  <tr><td><code>score</code></td><td>integer</td><td>Optional</td><td>1 to 100, or 0 to remove the score.</td></tr>
+                  <tr><td><code>parent</code></td><td>string</td><td>Optional</td><td>The ticket number of the parent ticket, or an empty string to detach the ticket from its parent.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="list_tickets">
+            <h3><a href="#list_tickets"><code>list_tickets</code></a></h3>
+            <p>List tickets ordered by team and number, priority or due date, at most 50 per call.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>team</code></td><td>string</td><td>Optional</td><td>Only tickets of this team key.</td></tr>
+                  <tr><td><code>project</code></td><td>string</td><td>Optional</td><td>Only tickets of this project key.</td></tr>
+                  <tr><td><code>ticket_type</code></td><td>string</td><td>Optional</td><td>Only tickets of this ticket type.</td></tr>
+                  <tr><td><code>priority</code></td><td>string</td><td>Optional</td><td>Only tickets of this priority. Use Urgent, High, Medium, or Low.</td></tr>
+                  <tr><td><code>due_before</code></td><td>string</td><td>Optional</td><td>Only tickets due on or before this YYYY-MM-DD date.</td></tr>
+                  <tr><td><code>due_after</code></td><td>string</td><td>Optional</td><td>Only tickets due on or after this YYYY-MM-DD date.</td></tr>
+                  <tr><td><code>sort</code></td><td>string</td><td>Optional</td><td>Use <code>number</code> (default) to order by team and number, <code>priority</code> for Urgent to Low, or <code>due_date</code> for earliest first. Tickets without the sorted value come last.</td></tr>
+                  <tr><td><code>status</code></td><td>string</td><td>Optional</td><td>Use Backlog, Todo, In Progress, Done, or Canceled.</td></tr>
+                  <tr><td><code>after</code></td><td>string</td><td>Optional</td><td>Use the <code>after</code> value from the previous response to get the next page.</td></tr>
+                  <tr><td><code>parent</code></td><td>string</td><td>Optional</td><td>Only direct sub-tickets of this ticket number.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+        <section class="manual-section" id="projects">
+          <p class="number">04 / REFERENCE</p>
+          <h2>Projects<span class="accent">.</span></h2>
+          <article class="tool" id="create_project">
+            <h3><a href="#create_project"><code>create_project</code></a></h3>
+            <p>Create a project.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>key</code></td><td>string</td><td>Required</td><td>2 to 50 ASCII letters, digits and single hyphens.</td></tr>
+                  <tr><td><code>name</code></td><td>string</td><td>Required</td><td>—</td></tr>
+                  <tr><td><code>description</code></td><td>string</td><td>Optional</td><td>—</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="get_project">
+            <h3><a href="#get_project"><code>get_project</code></a></h3>
+            <p>Read a project by its key.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>key</code></td><td>string</td><td>Required</td><td>2 to 50 ASCII letters, digits and single hyphens.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="update_project">
+            <h3><a href="#update_project"><code>update_project</code></a></h3>
+            <p>Change the name or description of a project.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>key</code></td><td>string</td><td>Required</td><td>2 to 50 ASCII letters, digits and single hyphens.</td></tr>
+                  <tr><td><code>name</code></td><td>string</td><td>Optional</td><td>—</td></tr>
+                  <tr><td><code>description</code></td><td>string</td><td>Optional</td><td>—</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="list_projects">
+            <h3><a href="#list_projects"><code>list_projects</code></a></h3>
+            <p>List projects ordered by key, at most 50 per call.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>after</code></td><td>string</td><td>Optional</td><td>Use the <code>after</code> value from the previous response to get the next page.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+        <section class="manual-section" id="ticket-types">
+          <p class="number">05 / REFERENCE</p>
+          <h2>Ticket types<span class="accent">.</span></h2>
+          <article class="tool" id="create_ticket_type">
+            <h3><a href="#create_ticket_type"><code>create_ticket_type</code></a></h3>
+            <p>Add a ticket type.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>name</code></td><td>string</td><td>Required</td><td>1 to 50 characters, unique ignoring ASCII case.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="list_ticket_types">
+            <h3><a href="#list_ticket_types"><code>list_ticket_types</code></a></h3>
+            <p>List ticket types ordered by name, at most 50 per call.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>after</code></td><td>string</td><td>Optional</td><td>Use the <code>after</code> value from the previous response to get the next page.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="rename_ticket_type">
+            <h3><a href="#rename_ticket_type"><code>rename_ticket_type</code></a></h3>
+            <p>Rename a ticket type and the tickets that have it.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>name</code></td><td>string</td><td>Required</td><td>The current name.</td></tr>
+                  <tr><td><code>new_name</code></td><td>string</td><td>Required</td><td>—</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="delete_ticket_type">
+            <h3><a href="#delete_ticket_type"><code>delete_ticket_type</code></a></h3>
+            <p>Remove a ticket type that no ticket has.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>name</code></td><td>string</td><td>Required</td><td>—</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+        <section class="manual-section" id="documents">
+          <p class="number">06 / REFERENCE</p>
+          <h2>Documents<span class="accent">.</span></h2>
+          <article class="tool" id="create_document">
+            <h3><a href="#create_document"><code>create_document</code></a></h3>
+            <p>Create a Markdown document owned by a project or a ticket.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>title</code></td><td>string</td><td>Required</td><td>1 to 200 characters.</td></tr>
+                  <tr><td><code>body</code></td><td>string</td><td>Optional</td><td>Markdown. Send long documents in parts using <code>update_document</code> with <code>append</code> set to <code>true</code>.</td></tr>
+                  <tr><td><code>project</code></td><td>string</td><td>Optional</td><td>The owning project key. Provide exactly one of <code>project</code> or <code>ticket</code>.</td></tr>
+                  <tr><td><code>ticket</code></td><td>string</td><td>Optional</td><td>The owning ticket number such as BLD-1.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="get_document">
+            <h3><a href="#get_document"><code>get_document</code></a></h3>
+            <p>Read a document by its ID, in parts when it is long.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>id</code></td><td>string</td><td>Required</td><td>A document ID such as DOC-1.</td></tr>
+                  <tr><td><code>offset</code></td><td>integer</td><td>Optional</td><td>The first character to read, or <code>next_offset</code> from the previous response.</td></tr>
+                  <tr><td><code>limit</code></td><td>integer</td><td>Optional</td><td>The maximum number of characters to read, up to 10000.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="update_document">
+            <h3><a href="#update_document"><code>update_document</code></a></h3>
+            <p>Change the title of a document, or replace or append to its body.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>id</code></td><td>string</td><td>Required</td><td>A document ID such as DOC-1.</td></tr>
+                  <tr><td><code>title</code></td><td>string</td><td>Optional</td><td>—</td></tr>
+                  <tr><td><code>body</code></td><td>string</td><td>Optional</td><td>Replaces the body, or appends to it when <code>append</code> is <code>true</code>.</td></tr>
+                  <tr><td><code>append</code></td><td>boolean</td><td>Optional</td><td>—</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="list_documents">
+            <h3><a href="#list_documents"><code>list_documents</code></a></h3>
+            <p>List the documents of a project or a ticket without their bodies, at most 50 per call.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>project</code></td><td>string</td><td>Optional</td><td>A project key. Provide exactly one of <code>project</code> or <code>ticket</code>.</td></tr>
+                  <tr><td><code>ticket</code></td><td>string</td><td>Optional</td><td>A ticket number such as BLD-1.</td></tr>
+                  <tr><td><code>after</code></td><td>string</td><td>Optional</td><td>Use the <code>after</code> value from the previous response to get the next page.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="delete_document">
+            <h3><a href="#delete_document"><code>delete_document</code></a></h3>
+            <p>Delete a document.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>id</code></td><td>string</td><td>Required</td><td>A document ID such as DOC-1.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+        <section class="manual-section" id="comments">
+          <p class="number">07 / REFERENCE</p>
+          <h2>Comments<span class="accent">.</span></h2>
+          <article class="tool" id="add_comment">
+            <h3><a href="#add_comment"><code>add_comment</code></a></h3>
+            <p>Add a Markdown comment to a ticket.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>ticket</code></td><td>string</td><td>Required</td><td>A ticket number such as BLD-1.</td></tr>
+                  <tr><td><code>body</code></td><td>string</td><td>Required</td><td>Markdown, 1 to 4000 characters.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="edit_comment">
+            <h3><a href="#edit_comment"><code>edit_comment</code></a></h3>
+            <p>Replace the body of a comment.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>id</code></td><td>string</td><td>Required</td><td>A comment ID such as CMT-1.</td></tr>
+                  <tr><td><code>body</code></td><td>string</td><td>Required</td><td>Markdown, 1 to 4000 characters. Replaces the body.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="delete_comment">
+            <h3><a href="#delete_comment"><code>delete_comment</code></a></h3>
+            <p>Delete a comment.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>id</code></td><td>string</td><td>Required</td><td>A comment ID such as CMT-1.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="list_comments">
+            <h3><a href="#list_comments"><code>list_comments</code></a></h3>
+            <p>List the comments of a ticket oldest first, at most 10 per call.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>ticket</code></td><td>string</td><td>Required</td><td>A ticket number such as BLD-1.</td></tr>
+                  <tr><td><code>after</code></td><td>string</td><td>Optional</td><td>Use the <code>after</code> value from the previous response to get the next page.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+        <section class="manual-section" id="dependencies">
+          <p class="number">08 / REFERENCE</p>
+          <h2>Dependencies<span class="accent">.</span></h2>
+          <article class="tool" id="add_blocker">
+            <h3><a href="#add_blocker"><code>add_blocker</code></a></h3>
+            <p>Record that a ticket is blocked by another ticket.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>ticket</code></td><td>string</td><td>Required</td><td>The blocked ticket number such as BLD-1.</td></tr>
+                  <tr><td><code>blocker</code></td><td>string</td><td>Required</td><td>The number of the ticket that blocks it.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="remove_blocker">
+            <h3><a href="#remove_blocker"><code>remove_blocker</code></a></h3>
+            <p>Remove a blocker from a ticket.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>ticket</code></td><td>string</td><td>Required</td><td>The blocked ticket number such as BLD-1.</td></tr>
+                  <tr><td><code>blocker</code></td><td>string</td><td>Required</td><td>The number of the ticket that blocks it.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="list_blockers">
+            <h3><a href="#list_blockers"><code>list_blockers</code></a></h3>
+            <p>List the tickets that block a ticket and the tickets it blocks.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>ticket</code></td><td>string</td><td>Required</td><td>A ticket number such as BLD-1.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="completion_graph">
+            <h3><a href="#completion_graph"><code>completion_graph</code></a></h3>
+            <p>List everything a ticket needs to be completed, prerequisites first, at most 50 tickets per call.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>ticket</code></td><td>string</td><td>Required</td><td>A ticket number such as BLD-1.</td></tr>
+                  <tr><td><code>after</code></td><td>string</td><td>Optional</td><td>Use the <code>after</code> value from the previous response to get the next page.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+        <section class="manual-section" id="attachments">
+          <p class="number">09 / REFERENCE</p>
+          <h2>Attachments<span class="accent">.</span></h2>
+          <article class="tool" id="attach_file">
+            <h3><a href="#attach_file"><code>attach_file</code></a></h3>
+            <p>Attach a file of at most 5 MiB to a ticket.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>ticket</code></td><td>string</td><td>Required</td><td>A ticket number such as BLD-1.</td></tr>
+                  <tr><td><code>filename</code></td><td>string</td><td>Required</td><td>1 to 255 characters without slashes or control characters.</td></tr>
+                  <tr><td><code>content_base64</code></td><td>string</td><td>Required</td><td>The file bytes in standard base64, at most 5 MiB decoded.</td></tr>
+                  <tr><td><code>content_type</code></td><td>string</td><td>Optional</td><td>A media type. Defaults to <code>application/octet-stream</code>.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="list_attachments">
+            <h3><a href="#list_attachments"><code>list_attachments</code></a></h3>
+            <p>List the attachments of a ticket without their content, at most 50 per call.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>ticket</code></td><td>string</td><td>Required</td><td>A ticket number such as BLD-1.</td></tr>
+                  <tr><td><code>after</code></td><td>string</td><td>Optional</td><td>Use the <code>after</code> value from the previous response to get the next page.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="get_attachment">
+            <h3><a href="#get_attachment"><code>get_attachment</code></a></h3>
+            <p>Read an attachment and its content by its ID.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>id</code></td><td>string</td><td>Required</td><td>An attachment ID such as ATT-1.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="delete_attachment">
+            <h3><a href="#delete_attachment"><code>delete_attachment</code></a></h3>
+            <p>Delete an attachment and its content.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>id</code></td><td>string</td><td>Required</td><td>An attachment ID such as ATT-1.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+      </div>
+    </main>
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <a class="brand" href="/">
+          <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><path fill-rule="evenodd" d="M15 1a14 14 0 1 1 0 28 14 14 0 0 1 0-28Zm0 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>circular</a>
+        <span>v1.0.0</span>
+        <div>
+          <a href="/docs/index.html">Documentation</a>
+          <a href="/#connect">Connect</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

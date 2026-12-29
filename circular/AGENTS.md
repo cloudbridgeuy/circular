@@ -1,7 +1,7 @@
 Read `../.ralph/AGENTS.md` first. The rules below are specific to Circular.
 
-Circular is a ticket system for agents. It has no user interface: agents use it through an MCP
-server running in one Cloudflare Durable Object with SQLite.
+Circular is a ticket system for agents, with an MCP server running in one Cloudflare Durable Object
+with SQLite and a static site.
 
 ## Packages
 
@@ -14,7 +14,10 @@ server running in one Cloudflare Durable Object with SQLite.
 ## JavaScript
 
 JavaScript is an approved exception to the Blood-only rule for the adapter in `src/`: WASM
-loading, string passing, HTTP in and out, the SQL call, and verifying Cloudflare Access login.
+loading, string passing, HTTP in and out, the SQL call, verifying Cloudflare Access login, and
+serving static site assets. The `ASSETS` binding serves `circular/site/` for unauthenticated GET
+and HEAD requests outside `/mcp` and `/mcp/*`. Requests to `/mcp` and its descendants, write
+requests, and requests without the binding require a Cloudflare Access JWT and `OWNER_EMAIL`.
 JavaScript integration tests in `scripts/` may exercise that adapter. JavaScript holds no business
 logic.
 
@@ -25,7 +28,7 @@ logic.
 
 ## Attachments
 
-File bytes live in R2 (binding `ATTACHMENTS`, bucket `circular-attachments`). Metadata lives in SQLite (`attachments`, `attachment_seq`). Blood is synchronous and never sees file bytes, so `src/worker.js` has one narrow byte-shuttling exception. It applies only to `attach_file`, `get_attachment` and `delete_attachment`, behind the same `/mcp` Cloudflare Access JWT and `OWNER_EMAIL` gate as every request.
+File bytes live in R2 (binding `ATTACHMENTS`, bucket `circular-attachments`). Metadata lives in SQLite (`attachments`, `attachment_seq`). Blood is synchronous and never sees file bytes, so `src/worker.js` has one narrow byte-shuttling exception. It applies only to `attach_file`, `get_attachment` and `delete_attachment`, behind the same `/mcp` Cloudflare Access JWT and `OWNER_EMAIL` gate as MCP requests.
 
 - The HTTP body limit stays 64 KiB, except for a `tools/call` of `attach_file`, which may be up to 8 MiB.
 - Blood decides everything else: ticket, filename, content type, the 5 MiB (5242880 byte) limit, the `ATT-<seq>` ID and the R2 key `tickets/<ticket>/<id>`. A refusal writes nothing to R2 or SQLite.
@@ -55,7 +58,7 @@ Run these from `circular/`, with `blood` on `PATH`. Local only: never log in or 
 | Attachment tests | `npm run test:attachments` |
 | Restart check | `npm run test:restart` |
 
-Cloudflare Access requires `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, and `OWNER_EMAIL` configured for deployed requests. The owner email is matched case-insensitively against the Access assertion email. The restart check sets `LOCAL_ACCESS_BYPASS=1` for loopback requests only; do not configure this variable in Wrangler deployment settings.
+Cloudflare Access requires `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, and `OWNER_EMAIL` configured for deployed MCP requests. The owner email is matched case-insensitively against the Access assertion email. The restart check sets `LOCAL_ACCESS_BYPASS=1` for loopback requests only; do not configure this variable in Wrangler deployment settings.
 
 ## Releases
 

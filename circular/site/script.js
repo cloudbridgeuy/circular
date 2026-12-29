@@ -36,16 +36,18 @@ if (themeButton) {
 document.querySelectorAll('.copy').forEach(button => {
   if (!navigator.clipboard) return;
   button.hidden = false;
+  let reset;
   button.addEventListener('click', async () => {
+    clearTimeout(reset);
     try {
       await navigator.clipboard.writeText(button.closest('.code-wrap').querySelector('code').textContent);
       button.textContent = 'Copied';
-      setTimeout(() => {
-        button.textContent = 'Copy';
-      }, 2000);
     } catch {
       button.textContent = 'Unable to copy';
     }
+    reset = setTimeout(() => {
+      button.textContent = 'Copy';
+    }, 2000);
   });
 });
 

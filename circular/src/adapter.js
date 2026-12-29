@@ -59,8 +59,13 @@ async function verifyAccess(request, env) {
 
 export default {
   async fetch(request, env) {
+    const pathname = new URL(request.url).pathname;
+    const isRead = request.method === "GET" || request.method === "HEAD";
+    if (isRead && pathname !== "/mcp" && !pathname.startsWith("/mcp/") && env.ASSETS) {
+      return env.ASSETS.fetch(request);
+    }
     if (!await verifyAccess(request, env)) return new Response(null, { status: 403 });
-    if (new URL(request.url).pathname !== "/mcp") return new Response(null, { status: 404 });
+    if (pathname !== "/mcp") return new Response(null, { status: 404 });
     const origin = request.headers.get("origin");
     if (origin && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return new Response(null, { status: 403 });
     return env.CIRCULAR.get(env.CIRCULAR.idFromName("default")).fetch(request);
