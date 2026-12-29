@@ -1845,3 +1845,182 @@ test "a completion graph of 130 tickets is read in full across pages in bounded 
         assert std.json.encode(reached) == std.json.encode(expected)
     }
 }
+
+priv fn denied(tool: str, arguments: str, message: str) -> bool needs { Db } fails { std.json.Bad } {
+    refused_with(tool, arguments, "\"text\":\"$message\"")?
+}
+
+priv fn status_change(number: str, status: str) -> str {
+    "{\"number\":\"$number\",\"title\":\"Lost\",\"status\":\"$status\"}"
+}
+
+priv fn open_work(ticket: str, open: str) -> str {
+    "ticket $ticket cannot be Done while these tickets are open: $open"
+}
+
+priv fn reopens(done: str) -> str {
+    "refused because it would add open work to Done tickets: $done"
+}
+
+priv fn has_status(number: str, status: str) -> bool needs { Db } {
+    read_ticket(number).contains("\"status\":\"$status\"")
+}
+
+priv fn all_moved(numbers: [str], status: str) -> bool needs { Db } fails { std.json.Bad } {
+    for number in numbers {
+        if !moved(number, status)? {
+            return false
+        }
+    }
+    true
+}
+
+test "a ticket is Done only once its whole completion graph is settled, while Canceled is always allowed" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        assert opened("BLD")? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-1"))? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-2"))? == "BLD-2"
+        assert opened("OPS")? == "OPS-1"
+        for index in 4..=10 {
+            assert opened("BLD")? == "BLD-$index"
+        }
+        assert parent_of(change_ticket("BLD-5", r#""parent":"BLD-1""#))? == "BLD-1"
+        assert parent_of(change_ticket("BLD-6", r#""parent":"BLD-5""#))? == "BLD-5"
+        assert linked("add_blocker", "BLD-1", "OPS-1")
+        assert linked("add_blocker", "BLD-1", "BLD-10")
+        assert linked("add_blocker", "OPS-1", "BLD-4")
+        assert moved("BLD-5", "Canceled")?
+        assert moved("BLD-2", "In Progress")?
+        assert moved("BLD-3", "Todo")?
+
+        let finish = status_change("BLD-1", "Done")
+        assert denied("update_ticket", finish.clone(), open_work("BLD-1", "BLD-2, BLD-3, BLD-4, BLD-10, OPS-1"))?
+        assert has_status("BLD-1", "Backlog")
+        assert !call("list_tickets", "{}").contains("Lost")
+
+        assert all_moved(["BLD-3", "BLD-2", "BLD-4", "OPS-1"], "Done")?
+        assert denied("update_ticket", finish.clone(), open_work("BLD-1", "BLD-10"))?
+        assert has_status("BLD-1", "Backlog")
+        assert moved("BLD-10", "Canceled")?
+        assert moved("BLD-1", "Done")?
+        assert has_status("BLD-6", "Backlog")
+
+        assert parent_of(child_of("BLD", "BLD-7"))? == "BLD-7"
+        assert linked("add_blocker", "BLD-7", "BLD-8")
+        assert moved("BLD-7", "Canceled")?
+        assert has_status("BLD-7", "Canceled")
+    }
+}
+
+test "a Done ticket never silently gains open required work, and every refusal saves nothing" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        assert opened("BLD")? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-1"))? == "BLD-1"
+        assert opened("BLD")? == "BLD-3"
+        assert parent_of(child_of("BLD", "BLD-1"))? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-4"))? == "BLD-4"
+        assert opened("OPS")? == "OPS-1"
+        for index in 6..=9 {
+            assert opened("BLD")? == "BLD-$index"
+        }
+        assert linked("add_blocker", "BLD-2", "BLD-3")
+        assert linked("add_blocker", "OPS-1", "BLD-2")
+        assert all_moved(["BLD-3", "BLD-5", "BLD-2", "BLD-8"], "Done")?
+        assert all_moved(["BLD-4", "BLD-9"], "Canceled")?
+        assert all_moved(["BLD-1", "OPS-1"], "Done")?
+
+        for status in ["Backlog", "Todo", "In Progress"] {
+            assert denied("update_ticket", status_change("BLD-3", status), reopens("BLD-1, BLD-2, OPS-1"))?
+            assert denied("update_ticket", status_change("BLD-4", status), reopens("BLD-1"))?
+        }
+        assert has_status("BLD-3", "Done")
+        assert has_status("BLD-4", "Canceled")
+
+        assert denied("add_blocker", link("BLD-3", "BLD-6"), reopens("BLD-1, BLD-2, BLD-3, OPS-1"))?
+        assert denied("add_blocker", link("BLD-1", "BLD-6"), reopens("BLD-1"))?
+        assert denied("add_blocker", link("BLD-5", "BLD-6"), reopens("BLD-5"))?
+        assert blockers_are("BLD-6", "[]", "[]")
+
+        let child = r#"{"team":"BLD","title":"Lost","parent":"BLD-2"}"#
+        assert denied("create_ticket", child, reopens("BLD-1, BLD-2, OPS-1"))?
+        for parent in ["BLD-2", "BLD-3"] {
+            let moving = "{\"number\":\"BLD-6\",\"title\":\"Lost\",\"parent\":\"$parent\"}"
+            let done = if parent == "BLD-2" { "BLD-1, BLD-2, OPS-1" } else { "BLD-1, BLD-2, BLD-3, OPS-1" }
+            assert denied("update_ticket", moving, reopens(done))?
+        }
+        assert parent_of(read_ticket("BLD-6"))? == ""
+        assert !call("list_tickets", "{}").contains("Lost")
+        assert opened("BLD")? == "BLD-10"
+
+        assert linked("add_blocker", "BLD-1", "BLD-8")
+        assert linked("add_blocker", "BLD-1", "BLD-9")
+        assert parent_of(change_ticket("BLD-8", r#""parent":"BLD-2""#))? == "BLD-2"
+        assert parent_of(change_ticket("BLD-9", r#""parent":"BLD-2""#))? == "BLD-2"
+        assert linked("add_blocker", "BLD-4", "BLD-6")
+        assert parent_of(child_of("BLD", "BLD-4"))? == "BLD-4"
+        assert moved("BLD-5", "Todo")?
+        assert moved("BLD-5", "Done")?
+    }
+}
+
+test "GUZ-2329: a multi-team tree is finished in graph order and then stays finished" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        assert created("WEB", "Website")?
+        assert opened("BLD")? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-1"))? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-2"))? == "BLD-2"
+        assert parent_of(child_of("BLD", "BLD-1"))? == "BLD-1"
+        assert parent_of(child_of("BLD", "BLD-4"))? == "BLD-4"
+        assert parent_of(child_of("OPS", "BLD-1"))? == "BLD-1"
+        assert opened("WEB")? == "WEB-1"
+        assert opened("WEB")? == "WEB-2"
+        assert linked("add_blocker", "BLD-3", "OPS-1")
+        assert linked("add_blocker", "OPS-1", "WEB-1")
+        assert refused_with("add_blocker", link("OPS-1", "BLD-3"), "ticket OPS-1 cannot be blocked by BLD-3 because that forms a cycle: OPS-1 -> BLD-3 -> OPS-1")?
+
+        let expected: Vec<str> = [
+            step("BLD-5", "Backlog", true, "[]", "[]"),
+            step("BLD-4", "Backlog", false, r#"["BLD-5"]"#, "[]"),
+            step("WEB-1", "Backlog", true, "[]", "[]"),
+            step("OPS-1", "Backlog", false, "[]", r#"["WEB-1"]"#),
+            step("BLD-3", "Backlog", false, "[]", r#"["OPS-1"]"#),
+            step("BLD-2", "Backlog", false, r#"["BLD-3"]"#, "[]"),
+            step("BLD-1", "Backlog", false, r#"["BLD-2","BLD-4","OPS-1"]"#, "[]"),
+        ]
+        assert graph_of("BLD-1")? == "[${std.text.join(expected, ",")}]"
+
+        let finish = status_change("BLD-1", "Done")
+        assert denied("update_ticket", finish, open_work("BLD-1", "BLD-2, BLD-3, BLD-4, BLD-5, OPS-1, WEB-1"))?
+        assert has_status("BLD-1", "Backlog")
+
+        assert moved("BLD-4", "Canceled")?
+        let worked: Vec<str> = []
+        loop {
+            let ready: Vec<str> = []
+            for row in graph_page(r#"{"ticket":"BLD-1"}"#)?.rows {
+                if row.ready {
+                    ready.push(row.number.clone())
+                }
+            }
+            if ready.is_empty() {
+                break
+            }
+            assert moved(ready[0], "Done")?
+            worked.push(ready[0].clone())
+            assert worked.len() <= 5
+        }
+        assert std.json.encode(worked) == r#"["WEB-1","OPS-1","BLD-3","BLD-2","BLD-1"]"#
+        assert has_status("BLD-5", "Backlog")
+
+        let settled = graph_of("BLD-1")?
+        assert denied("update_ticket", status_change("WEB-1", "Todo"), reopens("BLD-1, BLD-2, BLD-3, OPS-1"))?
+        assert denied("add_blocker", link("BLD-1", "WEB-2"), reopens("BLD-1"))?
+        assert graph_of("BLD-1")? == settled
+    }
+}

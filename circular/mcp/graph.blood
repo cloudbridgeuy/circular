@@ -110,14 +110,13 @@ priv fn graph_tickets(root: circular.lib.core.TicketNumber) -> Vec<circular.lib.
         let number = reached[next].clone()
         next += 1
         let text = circular.lib.core.TicketNumber.to_str(number)
-        let rows = Db.run("SELECT title, status FROM tickets WHERE number = ?", [text.clone()])?
-        if rows.is_empty() {
+        let found = graph_ticket(number.clone())?
+        let .Some(ticket) = found else {
             if number == root {
                 fail UnknownTicket { number }
             }
             fail StorageError.Unreadable
         }
-        let ticket = stored_graph_ticket(move number, rows[0])?
         if ticket.status != .Canceled || ticket.number == root {
             ticket.sub_tickets = graph_links("SELECT number FROM tickets WHERE parent = ? ORDER BY team ASC, seq ASC", text.clone())?
             ticket.blockers = graph_links(
@@ -135,6 +134,86 @@ priv fn graph_tickets(root: circular.lib.core.TicketNumber) -> Vec<circular.lib.
         loaded.push(move ticket)
     }
     loaded
+}
+
+priv fn refuse_open_work(root: circular.lib.core.TicketNumber) needs { Db } fails {
+    circular.lib.core.CompletionError,
+    UnknownTicket,
+    StorageError,
+} {
+    let tickets = graph_tickets(root.clone())?
+    circular.lib.core.CompletionError.check_finish(root, tickets)?
+}
+
+priv fn refuse_added_work(
+    holders: [circular.lib.core.TicketNumber],
+    added: circular.lib.core.TicketStatus,
+) needs { Db } fails { circular.lib.core.CompletionError, StorageError } {
+    let tickets = dependent_tickets(holders)?
+    circular.lib.core.CompletionError.check_added_work(holders, added, tickets)?
+}
+
+priv fn dependent_tickets(holders: [circular.lib.core.TicketNumber]) -> Vec<circular.lib.core.GraphTicket> needs { Db } fails { StorageError } {
+    let reached = holders.to_vec()
+    let loaded: Vec<circular.lib.core.GraphTicket> = []
+    let parents: Vec<circular.lib.core.Dependency> = []
+    let blocked: Vec<circular.lib.core.Dependency> = []
+    let next: u64 = 0
+    while next < reached.len() {
+        let number = reached[next].clone()
+        next += 1
+        let found = graph_ticket(number.clone())?
+        let .Some(ticket) = found else { fail StorageError.Unreadable }
+        if ticket.status != .Canceled {
+            let text = circular.lib.core.TicketNumber.to_str(number)
+            for parent in graph_links("SELECT parent FROM tickets WHERE number = ? AND parent <> ''", text.clone())? {
+                if !reached.contains(parent) {
+                    reached.push(parent.clone())
+                }
+                parents.push(circular.lib.core.Dependency { from: parent.clone(), to: number.clone() })
+            }
+            for dependent in graph_links("SELECT ticket FROM ticket_blockers WHERE blocker = ?", text)? {
+                if !reached.contains(dependent) {
+                    reached.push(dependent.clone())
+                }
+                blocked.push(circular.lib.core.Dependency { from: dependent.clone(), to: number.clone() })
+            }
+        }
+        loaded.push(move ticket)
+    }
+    for index in 0..loaded.len() {
+        for edge in parents {
+            if edge.from == loaded[index].number {
+                loaded[index].sub_tickets.push(edge.to.clone())
+            }
+        }
+        for edge in blocked {
+            if edge.from == loaded[index].number {
+                loaded[index].blockers.push(edge.to.clone())
+            }
+        }
+    }
+    loaded
+}
+
+priv fn graph_ticket(number: circular.lib.core.TicketNumber) -> Option<circular.lib.core.GraphTicket> needs { Db } fails { StorageError } {
+    let rows = Db.run("SELECT title, status FROM tickets WHERE number = ?", [circular.lib.core.TicketNumber.to_str(number)])?
+    if rows.is_empty() {
+        return .None
+    }
+    .Some(stored_graph_ticket(number.clone(), rows[0])?)
+}
+
+priv fn open_work_text(ticket: circular.lib.core.TicketNumber, open: [circular.lib.core.TicketNumber]) -> str {
+    "ticket ${circular.lib.core.TicketNumber.to_str(ticket)} cannot be Done while these tickets are open: ${number_list(open)}"
+}
+
+priv fn done_would_reopen_text(done: [circular.lib.core.TicketNumber]) -> str {
+    "refused because it would add open work to Done tickets: ${number_list(done)}"
+}
+
+priv fn number_list(numbers: [circular.lib.core.TicketNumber]) -> str {
+    std.text.join([circular.lib.core.TicketNumber.to_str(number) for number in numbers], ", ")
 }
 
 priv fn stored_graph_ticket(move number: circular.lib.core.TicketNumber, row: [str]) -> circular.lib.core.GraphTicket fails { StorageError } {

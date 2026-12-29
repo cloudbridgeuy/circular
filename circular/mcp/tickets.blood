@@ -150,6 +150,8 @@ priv fn run_ticket_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
         circular.lib.core.ParentError.WouldCycle { number, parent } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} cannot have parent ${circular.lib.core.TicketNumber.to_str(parent)} because ${circular.lib.core.TicketNumber.to_str(parent)} is below it"),
         ParentCycle { path } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(path[1])} cannot have parent ${circular.lib.core.TicketNumber.to_str(path[0])} because that forms a cycle: ${cycle_text(path)}"),
         UnknownTicket { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} does not exist"),
+        circular.lib.core.CompletionError.OpenWork { ticket, open } => refusal(open_work_text(ticket, open)),
+        circular.lib.core.CompletionError.DoneWouldReopen { done } => refusal(done_would_reopen_text(done)),
         InvalidTicketAfter { .. } => refusal("list_tickets: after must be the after value of a previous reply"),
         StorageError.Failed => refusal("storage failed"),
         StorageError.TooLarge => refusal("the stored data is too large to read"),
@@ -178,6 +180,7 @@ priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
     circular.lib.core.ScoreError,
     circular.lib.core.ParentError,
     circular.lib.core.TicketNumberError,
+    circular.lib.core.CompletionError,
     StorageError,
     mcp.Error,
 } {
@@ -235,6 +238,10 @@ priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
         lineage = stored_lineage(wanted)?
     }
     let ticket = circular.lib.core.Ticket.create(move key, holders, last, move title, move description, move project, projects, move ticket_type, types, priority, due_date, score, move parent, lineage)?
+    if ticket.parent is .Some(wanted) {
+        ensure_blocker_schema()?
+        refuse_added_work([wanted.clone()], .Backlog)?
+    }
     let record = ticket_record(ticket)
     let sequence = circular.lib.core.TicketNumber.seq(ticket.number)
     let _ = Db.run(
@@ -290,6 +297,7 @@ priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
     circular.lib.core.ParentError,
     UnknownTicket,
     ParentCycle,
+    circular.lib.core.CompletionError,
     StorageError,
     mcp.Error,
 } {
@@ -380,9 +388,28 @@ priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
     if parent is .Set { parent: wanted } {
         lineage = stored_lineage(wanted)?
     }
+    let was_settled = match stored.status {
+        .Done | .Canceled => true,
+        .Backlog | .Todo | .InProgress => false,
+    }
+    let old_parent = stored.parent.clone()
     let ticket = circular.lib.core.Ticket.update(move stored, move title, move description, status, move project, projects, move ticket_type, types, move priority, move due_date, move score, move parent, lineage)?
     if arguments.parent.is_some() && ticket.parent is .Some(wanted) {
         refuse_dependency_cycle(wanted, ticket.number)?
+    }
+    ensure_blocker_schema()?
+    if status is .Some(.Done) {
+        refuse_open_work(ticket.number)?
+    }
+    if was_settled {
+        let holders = graph_links("SELECT ticket FROM ticket_blockers WHERE blocker = ?", circular.lib.core.TicketNumber.to_str(ticket.number))?
+        if old_parent is .Some(parent) {
+            holders.push(parent.clone())
+        }
+        refuse_added_work(holders, ticket.status)?
+    }
+    if arguments.parent.is_some() && ticket.parent is .Some(wanted) {
+        refuse_added_work([wanted.clone()], ticket.status)?
     }
     let record = ticket_record(ticket)
     let _ = Db.run(

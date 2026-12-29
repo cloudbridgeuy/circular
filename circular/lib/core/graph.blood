@@ -13,6 +13,57 @@ pub struct CompletionStep {
     pub ready: bool
 }
 
+@derive(Show)
+pub enum CompletionError {
+    OpenWork { ticket: TicketNumber, open: Vec<TicketNumber> }
+    DoneWouldReopen { done: Vec<TicketNumber> }
+}
+
+pub fn CompletionError.check_finish(root: TicketNumber, tickets: [GraphTicket]) fails { CompletionError } {
+    let open: Vec<TicketNumber> = []
+    for ticket in required_tickets(root, tickets) {
+        if ticket.number != root && !is_settled(ticket.status) {
+            open.push(ticket.number.clone())
+        }
+    }
+    if !open.is_empty() {
+        fail CompletionError.OpenWork { ticket: root.clone(), open }
+    }
+}
+
+pub fn CompletionError.check_added_work(
+    holders: [TicketNumber],
+    added: TicketStatus,
+    dependents: [GraphTicket],
+) fails { CompletionError } {
+    if is_settled(added) {
+        return
+    }
+    let reached = holders.to_vec()
+    let done: Vec<TicketNumber> = []
+    let next: u64 = 0
+    while next < reached.len() {
+        let number = reached[next].clone()
+        next += 1
+        for ticket in dependents {
+            if ticket.number == number && ticket.status != .Canceled {
+                if ticket.status == .Done {
+                    done.push(number.clone())
+                }
+                for dependent in dependents {
+                    if dependencies_of(dependent).contains(number) && !reached.contains(dependent.number) {
+                        reached.push(dependent.number.clone())
+                    }
+                }
+            }
+        }
+    }
+    if !done.is_empty() {
+        done.sort_by_key(|number| (TeamKey.as_str(number.team).to_owned(), number.seq))
+        fail CompletionError.DoneWouldReopen { done }
+    }
+}
+
 pub fn CompletionStep.order(root: TicketNumber, tickets: [GraphTicket]) -> Vec<CompletionStep> {
     let required = required_tickets(root, tickets)
     let numbers: Vec<TicketNumber> = [ticket.number.clone() for ticket in required]

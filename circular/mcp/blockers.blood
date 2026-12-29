@@ -30,6 +30,8 @@ priv fn run_blocker_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
         circular.lib.core.BlockerError.UnknownTicket { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} does not exist"),
         circular.lib.core.BlockerError.SelfBlocker { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} cannot block itself"),
         circular.lib.core.BlockerError.WouldCycle { path } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(path[0])} cannot be blocked by ${circular.lib.core.TicketNumber.to_str(path[1])} because that forms a cycle: ${cycle_text(path)}"),
+        circular.lib.core.CompletionError.OpenWork { ticket, open } => refusal(open_work_text(ticket, open)),
+        circular.lib.core.CompletionError.DoneWouldReopen { done } => refusal(done_would_reopen_text(done)),
         circular.lib.core.BlockerError.NotBlocked { ticket, blocker } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(ticket)} is not blocked by ${circular.lib.core.TicketNumber.to_str(blocker)}"),
         StorageError.Failed => refusal("storage failed"),
         StorageError.TooLarge => refusal("the stored blockers are too large to read"),
@@ -43,6 +45,7 @@ priv fn add_blocker(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TicketNumberError,
     circular.lib.core.BlockerError,
+    circular.lib.core.CompletionError,
     StorageError,
     mcp.Error,
 } {
@@ -55,6 +58,9 @@ priv fn add_blocker(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
     let existing = dependencies_from(blocker.clone())?
     let added = circular.lib.core.Dependency { from: ticket, to: blocker }
     circular.lib.core.Dependency.check_blocker(added, tickets, existing)?
+    let found = graph_ticket(added.to.clone())?
+    let .Some(required) = found else { fail StorageError.Unreadable }
+    refuse_added_work([added.from.clone()], required.status)?
     let link = blocker_link(added.from, added.to)
     let _ = Db.run(
         "INSERT OR IGNORE INTO ticket_blockers (ticket, blocker) VALUES (?, ?)",
