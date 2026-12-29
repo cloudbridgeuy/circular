@@ -1,0 +1,439 @@
+namespace circular.mcp
+
+@derive(std.Json)
+priv struct NewDocument {
+    title: str
+    body: Option<str>
+    project: Option<str>
+    ticket: Option<str>
+}
+
+@derive(std.Json)
+priv struct DocumentQuery {
+    id: str
+    offset: Option<u64>
+    limit: Option<u64>
+}
+
+@derive(std.Json)
+priv struct DocumentChanges {
+    id: str
+    title: Option<str>
+    body: Option<str>
+    append: Option<bool>
+}
+
+@derive(std.Json)
+priv struct DocumentFilter {
+    project: Option<str>
+    ticket: Option<str>
+    after: Option<str>
+}
+
+@derive(std.Json)
+priv struct DocumentReference {
+    id: str
+}
+
+@derive(std.Json)
+priv struct DocumentSummary {
+    id: str
+    title: str
+    @std.Json(omit_empty)
+    project: Option<str>
+    @std.Json(omit_empty)
+    ticket: Option<str>
+}
+
+@derive(std.Json)
+priv struct DocumentPart {
+    id: str
+    title: str
+    @std.Json(omit_empty)
+    project: Option<str>
+    @std.Json(omit_empty)
+    ticket: Option<str>
+    body: str
+    offset: u64
+    length: u64
+    @std.Json(omit_empty)
+    next_offset: Option<u64>
+}
+
+@derive(std.Json)
+priv struct DocumentList {
+    documents: Vec<DocumentSummary>
+    @std.Json(omit_empty)
+    after: Option<str>
+}
+
+@derive(Copy, Show)
+priv struct InvalidDocumentAfter {}
+
+@derive(Show)
+priv struct UnknownDocument {
+    id: circular.lib.core.DocumentId
+}
+
+priv fn run_document_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
+    try {
+        match call.name {
+            "create_document" => create_document(call)?,
+            "update_document" => update_document(call)?,
+            "list_documents" => list_documents(call)?,
+            "delete_document" => delete_document(call)?,
+            _ => get_document(call)?,
+        }
+    } catch {
+        circular.lib.core.DocumentIdError.Malformed => refusal("a document ID looks like DOC-1"),
+        circular.lib.core.DocumentTitleError.Blank => refusal("a document title must not be blank"),
+        circular.lib.core.DocumentTitleError.TooLong => refusal("a document title has at most 200 characters"),
+        circular.lib.core.DocumentBodyError.ContainsNul => refusal("a document body must not contain a NUL character"),
+        circular.lib.core.DocumentOwnerError.NotExactlyOne => refusal("a document needs exactly one owner: a project or a ticket"),
+        circular.lib.core.DocumentOwnerError.UnknownProject { key } => refusal("project ${circular.lib.core.ProjectKey.as_str(key)} does not exist"),
+        circular.lib.core.DocumentOwnerError.UnknownTicket { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} does not exist"),
+        circular.lib.core.DocumentCreateError.NumbersExhausted => refusal("there are no document IDs left"),
+        circular.lib.core.ChunkBoundsError.ZeroLimit => refusal("limit must be at least 1"),
+        circular.lib.core.ProjectKeyError.Malformed => refusal("a project key is 2 to 50 lowercase letters, digits and single hyphens"),
+        circular.lib.core.TicketNumberError.Malformed => refusal("a ticket number looks like BLD-1"),
+        UnknownDocument { id } => refusal("document ${circular.lib.core.DocumentId.to_str(id)} does not exist"),
+        InvalidDocumentAfter { .. } => refusal("list_documents: after must be the after value of a previous reply"),
+        StorageError.Failed => refusal("storage failed"),
+        StorageError.TooLarge => refusal("the stored documents are too large to read"),
+        StorageError.Unreadable => refusal("the stored documents are unreadable"),
+        std.json.Bad { .. } => refusal("document tools need string IDs, titles, bodies, owners and after values, a boolean append, and whole numbers for offset and limit"),
+        mcp.Error { .. } => refusal("the result could not be encoded"),
+    }
+}
+
+priv fn create_document(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.DocumentTitleError,
+    circular.lib.core.DocumentBodyError,
+    circular.lib.core.DocumentOwnerError,
+    circular.lib.core.DocumentCreateError,
+    circular.lib.core.ProjectKeyError,
+    circular.lib.core.TicketNumberError,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<NewDocument>()?
+    let title = circular.lib.core.DocumentTitle.parse(arguments.title)?
+    let body = circular.lib.core.DocumentBody.parse(arguments.body.clone() ?? "")?
+    let owner = document_owner(arguments.project.clone(), arguments.ticket.clone())?
+    ensure_document_schema()?
+    let projects = owning_projects(owner)?
+    let tickets = owning_tickets(owner)?
+    let last = last_document_sequence()?
+    let document = circular.lib.core.Document.create(last, move title, move owner, projects, tickets)?
+    let record = document_summary(document)
+    let sequence = circular.lib.core.DocumentId.seq(document.id)
+    let _ = Db.run(
+        "INSERT INTO documents (seq, title, body, project, ticket) VALUES (CAST(? AS INTEGER), ?, ?, ?, ?)",
+        [
+            "$sequence",
+            record.title.clone(),
+            circular.lib.core.DocumentBody.as_str(body).to_owned(),
+            record.project.clone() ?? "",
+            record.ticket.clone() ?? "",
+        ],
+    )?
+    let _ = Db.run(
+        "INSERT INTO document_seq (scope, last) VALUES ('documents', ?) ON CONFLICT (scope) DO UPDATE SET last = excluded.last",
+        ["$sequence"],
+    )?
+    mcp.Tool.Result.structured(record)?
+}
+
+priv fn get_document(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.DocumentIdError,
+    circular.lib.core.ChunkBoundsError,
+    UnknownDocument,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<DocumentQuery>()?
+    let id = circular.lib.core.DocumentId.parse(arguments.id)?
+    let bounds = circular.lib.core.ChunkBounds.new(arguments.offset, arguments.limit)?
+    ensure_document_schema()?
+    let offset = circular.lib.core.ChunkBounds.offset(bounds)
+    let start = std.num.min(offset, 4611686018427387904) + 1
+    let rows = Db.run(
+        "SELECT title, project, ticket, SUBSTR(body, CAST(? AS INTEGER), CAST(? AS INTEGER)), CAST(LENGTH(body) AS TEXT) FROM documents WHERE seq = CAST(? AS INTEGER)",
+        ["$start", "${circular.lib.core.ChunkBounds.limit(bounds)}", "${circular.lib.core.DocumentId.seq(id)}"],
+    )?
+    if rows.is_empty() {
+        fail UnknownDocument { id }
+    }
+    if rows[0].len() != 5 {
+        fail StorageError.Unreadable
+    }
+    let record = document_summary(stored_document(move id, rows[0][0], rows[0][1], rows[0][2])?)
+    let length = stored_count(rows[0][4])?
+    mcp.Tool.Result.structured(
+        DocumentPart {
+            id: record.id.clone(),
+            title: record.title.clone(),
+            project: record.project.clone(),
+            ticket: record.ticket.clone(),
+            body: rows[0][3].clone(),
+            offset,
+            length,
+            next_offset: circular.lib.core.ChunkBounds.next_offset(bounds, length),
+        },
+    )?
+}
+
+priv fn update_document(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.DocumentIdError,
+    circular.lib.core.DocumentTitleError,
+    circular.lib.core.DocumentBodyError,
+    UnknownDocument,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<DocumentChanges>()?
+    let id = circular.lib.core.DocumentId.parse(arguments.id)?
+    let title: Option<circular.lib.core.DocumentTitle> = if arguments.title is .Some(raw) {
+        .Some(circular.lib.core.DocumentTitle.parse(raw)?)
+    } else {
+        .None
+    }
+    let change: circular.lib.core.DocumentBodyChange = if arguments.body is .Some(raw) {
+        let body = circular.lib.core.DocumentBody.parse(raw)?
+        if arguments.append ?? false {
+            .Append { body }
+        } else {
+            .Replace { body }
+        }
+    } else {
+        .Keep
+    }
+    ensure_document_schema()?
+    let stored = stored_metadata(move id)?
+    let document = circular.lib.core.Document.update(move stored, move title)
+    let record = document_summary(document)
+    let sequence = "${circular.lib.core.DocumentId.seq(document.id)}"
+    match change {
+        .Keep => {
+            let _ = Db.run("UPDATE documents SET title = ? WHERE seq = CAST(? AS INTEGER)", [record.title.clone(), sequence])?
+        }
+        .Replace { body } => {
+            let _ = Db.run(
+                "UPDATE documents SET title = ?, body = ? WHERE seq = CAST(? AS INTEGER)",
+                [record.title.clone(), circular.lib.core.DocumentBody.as_str(body).to_owned(), sequence],
+            )?
+        }
+        .Append { body } => {
+            let _ = Db.run(
+                "UPDATE documents SET title = ?, body = body || ? WHERE seq = CAST(? AS INTEGER)",
+                [record.title.clone(), circular.lib.core.DocumentBody.as_str(body).to_owned(), sequence],
+            )?
+        }
+    }
+    mcp.Tool.Result.structured(record)?
+}
+
+priv fn list_documents(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.DocumentOwnerError,
+    circular.lib.core.ProjectKeyError,
+    circular.lib.core.TicketNumberError,
+    InvalidDocumentAfter,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<DocumentFilter>()?
+    let owner = document_owner(arguments.project.clone(), arguments.ticket.clone())?
+    let position: u64 = if arguments.after is .Some(raw) { document_position(raw)? } else { 0 }
+    ensure_document_schema()?
+    let projects = owning_projects(owner)?
+    let tickets = owning_tickets(owner)?
+    circular.lib.core.DocumentOwner.require_existing(owner, projects, tickets)?
+    let project = owner_project(owner)
+    let ticket = owner_ticket(owner)
+    let rows = Db.run(
+        "SELECT CAST(seq AS TEXT), title FROM documents WHERE project = ? AND ticket = ? AND seq > CAST(? AS INTEGER) ORDER BY seq ASC LIMIT ${PAGE_SIZE + 1}",
+        [project.clone() ?? "", ticket.clone() ?? "", "$position"],
+    )?
+    let documents: Vec<DocumentSummary> = []
+    for row in rows {
+        if row.len() != 2 {
+            fail StorageError.Unreadable
+        }
+        documents.push(DocumentSummary {
+            id: circular.lib.core.DocumentId.to_str(stored_id(row[0])?),
+            title: circular.lib.core.DocumentTitle.as_str(stored_title(row[1])?).to_owned(),
+            project: project.clone(),
+            ticket: ticket.clone(),
+        })
+    }
+    let after: Option<str> = .None
+    if documents.len() > PAGE_SIZE {
+        documents.truncate(PAGE_SIZE)
+        after = .Some(documents[PAGE_SIZE - 1].id.clone())
+    }
+    mcp.Tool.Result.structured(DocumentList { documents, after })?
+}
+
+priv fn delete_document(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.DocumentIdError,
+    UnknownDocument,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<DocumentReference>()?
+    let id = circular.lib.core.DocumentId.parse(arguments.id)?
+    ensure_document_schema()?
+    let document = stored_metadata(move id)?
+    let _ = Db.run("DELETE FROM documents WHERE seq = CAST(? AS INTEGER)", ["${circular.lib.core.DocumentId.seq(document.id)}"])?
+    mcp.Tool.Result.structured(DocumentReference { id: circular.lib.core.DocumentId.to_str(document.id) })?
+}
+
+priv fn document_owner(move project: Option<str>, move ticket: Option<str>) -> circular.lib.core.DocumentOwner fails {
+    circular.lib.core.DocumentOwnerError,
+    circular.lib.core.ProjectKeyError,
+    circular.lib.core.TicketNumberError,
+} {
+    let key: Option<circular.lib.core.ProjectKey> = if project is .Some(raw) {
+        .Some(circular.lib.core.ProjectKey.parse(raw)?)
+    } else {
+        .None
+    }
+    let number: Option<circular.lib.core.TicketNumber> = if ticket is .Some(raw) {
+        .Some(circular.lib.core.TicketNumber.parse(raw)?)
+    } else {
+        .None
+    }
+    circular.lib.core.DocumentOwner.exactly_one(move key, move number)?
+}
+
+priv fn owning_projects(owner: circular.lib.core.DocumentOwner) -> Vec<circular.lib.core.Project> needs { Db } fails { StorageError } {
+    let projects: Vec<circular.lib.core.Project> = []
+    if owner is .Project { key } {
+        ensure_project_schema()?
+        projects = known_projects(key)?
+    }
+    projects
+}
+
+priv fn owning_tickets(owner: circular.lib.core.DocumentOwner) -> Vec<circular.lib.core.TicketNumber> needs { Db } fails { StorageError } {
+    let tickets: Vec<circular.lib.core.TicketNumber> = []
+    if owner is .Ticket { number } {
+        ensure_ticket_schema()?
+        let rows = Db.run("SELECT number FROM tickets WHERE number = ?", [circular.lib.core.TicketNumber.to_str(number)])?
+        if !rows.is_empty() {
+            tickets.push(number.clone())
+        }
+    }
+    tickets
+}
+
+priv fn owner_project(owner: circular.lib.core.DocumentOwner) -> Option<str> {
+    if owner is .Project { key } {
+        .Some(circular.lib.core.ProjectKey.as_str(key).to_owned())
+    } else {
+        .None
+    }
+}
+
+priv fn owner_ticket(owner: circular.lib.core.DocumentOwner) -> Option<str> {
+    if owner is .Ticket { number } {
+        .Some(circular.lib.core.TicketNumber.to_str(number))
+    } else {
+        .None
+    }
+}
+
+priv fn document_summary(document: circular.lib.core.Document) -> DocumentSummary {
+    DocumentSummary {
+        id: circular.lib.core.DocumentId.to_str(document.id),
+        title: circular.lib.core.DocumentTitle.as_str(document.title).to_owned(),
+        project: owner_project(document.owner),
+        ticket: owner_ticket(document.owner),
+    }
+}
+
+priv fn document_position(raw: str) -> u64 fails { InvalidDocumentAfter } {
+    try { circular.lib.core.DocumentId.seq(circular.lib.core.DocumentId.parse(raw)?) } catch {
+        circular.lib.core.DocumentIdError.Malformed => fail InvalidDocumentAfter {},
+    }
+}
+
+priv fn ensure_document_schema() needs { Db } fails { StorageError } {
+    let _ = Db.run("CREATE TABLE IF NOT EXISTS documents (seq INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, project TEXT NOT NULL, ticket TEXT NOT NULL)", [])?
+    let _ = Db.run("CREATE TABLE IF NOT EXISTS document_seq (scope TEXT PRIMARY KEY, last TEXT NOT NULL)", [])?
+}
+
+priv fn last_document_sequence() -> u64 needs { Db } fails { StorageError } {
+    let rows = Db.run("SELECT last FROM document_seq WHERE scope = 'documents'", [])?
+    if rows.is_empty() {
+        return 0
+    }
+    if rows[0].len() != 1 {
+        fail StorageError.Unreadable
+    }
+    stored_count(rows[0][0])?
+}
+
+priv fn stored_metadata(move id: circular.lib.core.DocumentId) -> circular.lib.core.Document needs { Db } fails {
+    UnknownDocument,
+    StorageError,
+} {
+    let rows = Db.run(
+        "SELECT title, project, ticket FROM documents WHERE seq = CAST(? AS INTEGER)",
+        ["${circular.lib.core.DocumentId.seq(id)}"],
+    )?
+    if rows.is_empty() {
+        fail UnknownDocument { id }
+    }
+    if rows[0].len() != 3 {
+        fail StorageError.Unreadable
+    }
+    stored_document(move id, rows[0][0], rows[0][1], rows[0][2])?
+}
+
+priv fn stored_document(
+    move id: circular.lib.core.DocumentId,
+    title: str,
+    project: str,
+    ticket: str,
+) -> circular.lib.core.Document fails { StorageError } {
+    let title = stored_title(title)?
+    try {
+        let owner = document_owner(
+            if project.is_empty() { .None } else { .Some(project.clone()) },
+            if ticket.is_empty() { .None } else { .Some(ticket.clone()) },
+        )?
+        circular.lib.core.Document { id, title, owner }
+    } catch {
+        circular.lib.core.DocumentOwnerError.NotExactlyOne => fail StorageError.Unreadable,
+        circular.lib.core.DocumentOwnerError.UnknownProject { .. } => fail StorageError.Unreadable,
+        circular.lib.core.DocumentOwnerError.UnknownTicket { .. } => fail StorageError.Unreadable,
+        circular.lib.core.ProjectKeyError.Malformed => fail StorageError.Unreadable,
+        circular.lib.core.TicketNumberError.Malformed => fail StorageError.Unreadable,
+    }
+}
+
+priv fn stored_title(text: str) -> circular.lib.core.DocumentTitle fails { StorageError } {
+    try { circular.lib.core.DocumentTitle.parse(text)? } catch {
+        circular.lib.core.DocumentTitleError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.DocumentTitleError.TooLong => fail StorageError.Unreadable,
+    }
+}
+
+priv fn stored_id(sequence: str) -> circular.lib.core.DocumentId fails { StorageError } {
+    try { circular.lib.core.DocumentId.parse("DOC-$sequence")? } catch {
+        circular.lib.core.DocumentIdError.Malformed => fail StorageError.Unreadable,
+    }
+}
+
+priv fn stored_count(text: str) -> u64 fails { StorageError } {
+    try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail StorageError.Unreadable,
+        std.Overflow { .. } => fail StorageError.Unreadable,
+    }
+}

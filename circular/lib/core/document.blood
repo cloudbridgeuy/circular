@@ -1,0 +1,218 @@
+namespace circular.lib.core
+
+@derive(Eq, Show)
+pub struct DocumentId {
+    priv seq: u64
+}
+
+@derive(Eq, Show)
+pub struct DocumentTitle {
+    priv text: str
+}
+
+@derive(Eq, Show)
+pub struct DocumentBody {
+    priv text: str
+}
+
+@derive(Eq, Show)
+pub enum DocumentOwner {
+    Project { key: ProjectKey }
+    Ticket { number: TicketNumber }
+}
+
+pub struct Document {
+    pub id: DocumentId
+    pub title: DocumentTitle
+    pub owner: DocumentOwner
+}
+
+pub enum DocumentBodyChange {
+    Keep
+    Replace { body: DocumentBody }
+    Append { body: DocumentBody }
+}
+
+@derive(Copy, Eq, Show)
+pub struct ChunkBounds {
+    priv offset: u64
+    priv limit: u64
+}
+
+@derive(Copy, Show)
+pub enum DocumentIdError {
+    Malformed
+}
+
+@derive(Copy, Show)
+pub enum DocumentTitleError {
+    Blank
+    TooLong
+}
+
+@derive(Copy, Show)
+pub enum DocumentBodyError {
+    ContainsNul
+}
+
+@derive(Show)
+pub enum DocumentOwnerError {
+    NotExactlyOne
+    UnknownProject { key: ProjectKey }
+    UnknownTicket { number: TicketNumber }
+}
+
+@derive(Copy, Show)
+pub enum DocumentCreateError {
+    NumbersExhausted
+}
+
+@derive(Copy, Show)
+pub enum ChunkBoundsError {
+    ZeroLimit
+}
+
+pub const DOCUMENT_CHUNK_LIMIT: u64 = 10000
+
+pub fn DocumentId.parse(raw: str) -> DocumentId fails { DocumentIdError } {
+    let parts = raw.split("-")
+    if parts.len() != 2 || std.text.ascii_lower_str(parts[0]) != "doc" {
+        fail DocumentIdError.Malformed
+    }
+    for i in 0..parts[1].len() {
+        if !std.text.is_ascii_digit(parts[1].byte(i)) {
+            fail DocumentIdError.Malformed
+        }
+    }
+    try {
+        let seq = std.num.parse_u64(parts[1])?
+        if seq == 0 {
+            fail DocumentIdError.Malformed
+        }
+        DocumentId { seq }
+    } catch {
+        DocumentIdError.Malformed => fail DocumentIdError.Malformed,
+        std.Malformed { .. } => fail DocumentIdError.Malformed,
+        std.Overflow { .. } => fail DocumentIdError.Malformed,
+    }
+}
+
+pub fn DocumentId.seq(id: DocumentId) -> u64 {
+    id.seq
+}
+
+pub fn DocumentId.to_str(id: DocumentId) -> str {
+    "DOC-${id.seq}"
+}
+
+pub fn DocumentTitle.parse(raw: str) -> DocumentTitle fails { DocumentTitleError } {
+    let text = raw.trim()
+    if text.is_empty() {
+        fail DocumentTitleError.Blank
+    }
+    if code_points(text) > 200 {
+        fail DocumentTitleError.TooLong
+    }
+    DocumentTitle { text }
+}
+
+pub fn DocumentTitle.as_str(title: DocumentTitle) -> view str {
+    title.text
+}
+
+pub fn DocumentBody.parse(raw: str) -> DocumentBody fails { DocumentBodyError } {
+    for i in 0..raw.len() {
+        if raw.byte(i) == 0 {
+            fail DocumentBodyError.ContainsNul
+        }
+    }
+    DocumentBody { text: raw.clone() }
+}
+
+pub fn DocumentBody.as_str(body: DocumentBody) -> view str {
+    body.text
+}
+
+pub fn DocumentOwner.exactly_one(
+    move project: Option<ProjectKey>,
+    move ticket: Option<TicketNumber>,
+) -> DocumentOwner fails { DocumentOwnerError } {
+    if project is .Some(key) {
+        if ticket.is_some() {
+            fail DocumentOwnerError.NotExactlyOne
+        }
+        return .Project { key: key.clone() }
+    }
+    let .Some(number) = ticket else { fail DocumentOwnerError.NotExactlyOne }
+    .Ticket { number: number.clone() }
+}
+
+pub fn DocumentOwner.require_existing(
+    owner: DocumentOwner,
+    projects: [Project],
+    tickets: [TicketNumber],
+) -> () fails { DocumentOwnerError } {
+    match owner {
+        .Project { key } => {
+            if !has_project(projects, key) {
+                fail DocumentOwnerError.UnknownProject { key: key.clone() }
+            }
+        }
+        .Ticket { number } => {
+            if !has_ticket(tickets, number) {
+                fail DocumentOwnerError.UnknownTicket { number: number.clone() }
+            }
+        }
+    }
+}
+
+pub fn Document.create(
+    last: u64,
+    move title: DocumentTitle,
+    move owner: DocumentOwner,
+    projects: [Project],
+    tickets: [TicketNumber],
+) -> Document fails { DocumentOwnerError, DocumentCreateError } {
+    DocumentOwner.require_existing(owner, projects, tickets)?
+    if last == std.u64.MAX {
+        fail DocumentCreateError.NumbersExhausted
+    }
+    Document { id: DocumentId { seq: last + 1 }, title, owner }
+}
+
+pub fn Document.update(move document: Document, move title: Option<DocumentTitle>) -> Document {
+    Document { id: document.id, title: title ?? document.title, owner: document.owner }
+}
+
+pub fn ChunkBounds.new(offset: Option<u64>, limit: Option<u64>) -> ChunkBounds fails { ChunkBoundsError } {
+    let wanted = limit ?? DOCUMENT_CHUNK_LIMIT
+    if wanted == 0 {
+        fail ChunkBoundsError.ZeroLimit
+    }
+    ChunkBounds { offset: offset ?? 0, limit: std.num.min(wanted, DOCUMENT_CHUNK_LIMIT) }
+}
+
+pub fn ChunkBounds.offset(bounds: ChunkBounds) -> u64 {
+    bounds.offset
+}
+
+pub fn ChunkBounds.limit(bounds: ChunkBounds) -> u64 {
+    bounds.limit
+}
+
+pub fn ChunkBounds.next_offset(bounds: ChunkBounds, length: u64) -> Option<u64> {
+    if length > bounds.offset && length - bounds.offset > bounds.limit {
+        .Some(bounds.offset + bounds.limit)
+    } else {
+        .None
+    }
+}
+
+priv fn has_ticket(tickets: [TicketNumber], number: TicketNumber) -> bool {
+    for candidate in tickets {
+        if candidate == number {
+            return true
+        }
+    }
+    false
+}

@@ -1047,3 +1047,226 @@ test "a team's projects and typed, prioritised, dated and scored tickets are lis
         assert reply.contains(r#"[{"number":"BLD-3","team":"BLD","title":"Fix it","status":"Backlog","project":"roof","ticket_type":"Repair","priority":"Urgent","due_date":"2027-01-15","score":30},{"number":"BLD-2","team":"BLD","title":"Fix it","status":"Backlog","project":"roof","ticket_type":"Repair","priority":"Urgent","due_date":"2027-01-20","score":80}]"#)
     }
 }
+
+@derive(std.Json)
+priv struct DocumentArguments {
+    @std.Json(omit_empty)
+    id: Option<str>
+    @std.Json(omit_empty)
+    title: Option<str>
+    @std.Json(omit_empty)
+    body: Option<str>
+    @std.Json(omit_empty)
+    append: Option<bool>
+    @std.Json(omit_empty)
+    project: Option<str>
+    @std.Json(omit_empty)
+    ticket: Option<str>
+}
+
+@derive(std.Json)
+priv struct ListedDocument {
+    id: str
+    title: str
+    @std.Json(omit_empty)
+    project: Option<str>
+    @std.Json(omit_empty)
+    ticket: Option<str>
+}
+
+priv struct DocumentPage {
+    ids: Vec<str>
+    rows: str
+    after: Option<str>
+}
+
+priv struct DocumentChunk {
+    body: str
+    next_offset: Option<u64>
+}
+
+priv fn result_content(reply: [u8]) -> std.json.Cursor from { reply } fails { std.json.Bad } {
+    std.json.Cursor.new(reply).field("result")?.field("structuredContent")?
+}
+
+priv fn drafted(owner: str, title: str) -> str needs { Db } fails { std.json.Bad } {
+    let reply = call("create_document", "{\"title\":\"$title\",$owner}")
+    assert !refused(reply)?
+    let bytes = std.bytes.of_str(reply)
+    result_content(bytes)?.field("id")?.as_str()?
+}
+
+priv fn document_page(arguments: str) -> DocumentPage needs { Db } fails { std.json.Bad } {
+    let reply = call("list_documents", arguments)
+    assert !refused(reply)?
+    assert !reply.contains("\"body\"")
+    let bytes = std.bytes.of_str(reply)
+    let content = result_content(bytes)?
+    let documents = content.field("documents")?.decode<Vec<ListedDocument>>()?
+    DocumentPage {
+        ids: [document.id.clone() for document in documents],
+        rows: std.json.encode(documents),
+        after: content.opt_str("after")?,
+    }
+}
+
+priv fn document_chunk(arguments: str) -> DocumentChunk needs { Db } fails { std.json.Bad } {
+    let reply = call("get_document", arguments)
+    assert !refused(reply)?
+    let bytes = std.bytes.of_str(reply)
+    let content = result_content(bytes)?
+    let body = content.field("body")?.as_str()?
+    let next_offset: Option<u64> = if content.get_field("next_offset")? is .Some(next) {
+        .Some(next.as_u64()?)
+    } else {
+        .None
+    }
+    DocumentChunk { body, next_offset }
+}
+
+priv fn whole_body(id: str, limit: str) -> str needs { Db } fails { std.json.Bad } {
+    let text = ""
+    let offset: u64 = 0
+    let characters: u64 = 0
+    loop {
+        let chunk = document_chunk("{\"id\":\"$id\",\"offset\":$offset$limit}")?
+        for _ in chunk.body.chars() {
+            characters += 1
+        }
+        assert characters - offset <= 10000
+        text.push(chunk.body)
+        let .Some(next) = chunk.next_offset else { break }
+        assert next == characters && next > offset
+        offset = next
+    }
+    text
+}
+
+priv fn refused_with(tool: str, arguments: str, message: str) -> bool needs { Db } fails { std.json.Bad } {
+    let reply = call(tool, arguments)
+    refused(reply)? && reply.contains(message)
+}
+
+test "an agent creates, reads, edits, lists and deletes a document and invalid requests are refused" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert started_project("roof")?
+        assert opened("BLD")? == "BLD-1"
+        let owner = r#""project":"roof""#
+        let reply = call("create_document", r##"{"title":"  Plan  ","body":"# Roof\n","project":"roof"}"##)
+        assert !refused(reply)?
+        let bytes = std.bytes.of_str(reply)
+        assert result_content(bytes)?.field("id")?.as_str()? == "DOC-1"
+        assert whole_body("DOC-1", "")? == "# Roof\n"
+        assert document_page("{$owner}")?.rows == r#"[{"id":"DOC-1","title":"Plan","project":"roof"}]"#
+        assert !refused(call("update_document", r#"{"id":"DOC-1","title":" Repair plan "}"#))?
+        assert whole_body("DOC-1", "")? == "# Roof\n"
+        assert !refused(call("update_document", r#"{"id":"DOC-1","body":"Tiles.\n","append":true}"#))?
+        assert whole_body("DOC-1", "")? == "# Roof\nTiles.\n"
+        assert !refused(call("update_document", r#"{"id":"DOC-1","body":"Slate."}"#))?
+        assert whole_body("DOC-1", "")? == "Slate."
+        assert document_page("{$owner}")?.rows == r#"[{"id":"DOC-1","title":"Repair plan","project":"roof"}]"#
+        assert drafted(owner, repeated("𝔅", 200))? == "DOC-2"
+        let blank = "a document title must not be blank"
+        let long = "a document title has at most 200 characters"
+        assert refused_with("create_document", "{\"title\":\"   \",$owner}", blank)?
+        assert refused_with("create_document", "{\"title\":\"${repeated("𝔅", 201)}\",$owner}", long)?
+        assert refused_with("update_document", r#"{"id":"DOC-1","title":" ","body":"Lost"}"#, blank)?
+        assert whole_body("DOC-1", "")? == "Slate."
+        for tool in ["get_document", "update_document", "delete_document"] {
+            for id in ["", "DOC", "DOC-", "DOC-0", "DOC-x", "DOC-+1", "BLD-1", "DOC-18446744073709551616"] {
+                assert refused_with(tool, "{\"id\":\"$id\"}", "a document ID looks like DOC-1")?
+            }
+            assert refused_with(tool, r#"{"id":"DOC-9"}"#, "document DOC-9 does not exist")?
+        }
+        let one_owner = "a document needs exactly one owner: a project or a ticket"
+        for arguments in [r#"{"title":"Lost"}"#, r#"{"title":"Lost","project":"roof","ticket":"BLD-1"}"#] {
+            assert refused_with("create_document", arguments, one_owner)?
+        }
+        for arguments in ["{}", r#"{"project":"roof","ticket":"BLD-1"}"#] {
+            assert refused_with("list_documents", arguments, one_owner)?
+        }
+        for tool in ["create_document", "list_documents"] {
+            assert refused_with(tool, r#"{"title":"Lost","project":"ghost"}"#, "project ghost does not exist")?
+            assert refused_with(tool, r#"{"title":"Lost","ticket":"BLD-9"}"#, "ticket BLD-9 does not exist")?
+            assert refused_with(tool, r#"{"title":"Lost","project":"-"}"#, "a project key is 2 to 50 lowercase letters, digits and single hyphens")?
+            assert refused_with(tool, r#"{"title":"Lost","ticket":"BLD"}"#, "a ticket number looks like BLD-1")?
+        }
+        assert std.json.encode(document_page("{$owner}")?.ids) == r#"["DOC-1","DOC-2"]"#
+        assert !refused(call("delete_document", r#"{"id":"DOC-2"}"#))?
+        assert refused_with("get_document", r#"{"id":"DOC-2"}"#, "document DOC-2 does not exist")?
+        assert std.json.encode(document_page("{$owner}")?.ids) == r#"["DOC-1"]"#
+        assert drafted(owner, "Next")? == "DOC-3"
+    }
+}
+
+test "a document belongs to one project or ticket and is listed there 50 per page without its body" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+        assert created("BLD", "Builders")?
+        assert started_project("roof")?
+        assert opened("BLD")? == "BLD-1"
+        let body = repeated("x", 10000)
+        let expected: Vec<str> = []
+        for index in 1..=101 {
+            let arguments = std.json.encode(DocumentArguments {
+                id: .None,
+                title: .Some("Note"),
+                body: .Some(body.clone()),
+                append: .None,
+                project: .Some("roof"),
+                ticket: .None,
+            })
+            assert !refused(call("create_document", arguments))?
+            expected.push("DOC-$index")
+        }
+        assert drafted(r#""ticket":"bld-1""#, "On the ticket")? == "DOC-102"
+        let reached: Vec<str> = []
+        let arguments = r#"{"project":"ROOF"}"#
+        for size in [50u64, 50, 1] {
+            let current = document_page(arguments)?
+            assert current.ids.len() == size
+            for id in current.ids {
+                reached.push(id.clone())
+            }
+            assert current.after.is_some() == (reached.len() < expected.len())
+            arguments = "{\"project\":\"roof\",\"after\":\"${current.after.clone() ?? ""}\"}"
+        }
+        assert std.json.encode(reached) == std.json.encode(expected)
+        let on_ticket = document_page(r#"{"ticket":"BLD-1"}"#)?
+        assert on_ticket.rows == r#"[{"id":"DOC-102","title":"On the ticket","ticket":"BLD-1"}]"#
+        assert on_ticket.after.is_none()
+        for after in ["", "DOC", "BLD-1"] {
+            assert refused_with("list_documents", "{\"project\":\"roof\",\"after\":\"$after\"}", "after must be the after value of a previous reply")?
+        }
+    }
+}
+
+test "a document longer than 70000 characters is written in parts and read back in full" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+        assert started_project("roof")?
+        assert drafted(r#""project":"roof""#, "Manual")? == "DOC-1"
+        let expected = ""
+        for part in 0..8 {
+            let text = "## Part $part \"quoted\" \\ \t\n"
+            text.push(repeated(if part % 2 == 0 { "𝔅" } else { "\n" }, 9900))
+            let arguments = std.json.encode(DocumentArguments {
+                id: .Some("DOC-1"),
+                title: .None,
+                body: .Some(text.clone()),
+                append: .Some(true),
+                project: .None,
+                ticket: .None,
+            })
+            assert !refused(call("update_document", arguments))?
+            expected.push(text)
+        }
+        let characters: u64 = 0
+        for _ in expected.chars() {
+            characters += 1
+        }
+        assert characters > 70000
+        assert whole_body("DOC-1", "")? == expected
+        assert whole_body("DOC-1", ",\"limit\":100000")? == expected
+        assert whole_body("DOC-1", ",\"limit\":7000")? == expected
+    }
+}

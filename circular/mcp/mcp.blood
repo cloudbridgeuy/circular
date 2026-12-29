@@ -33,6 +33,8 @@ priv fn serve(request: [u8]) -> Vec<u8> needs { Db } fails { mcp.Error } {
                     run_project_tool(call)
                 } else if call.name == "create_ticket_type" || call.name == "list_ticket_types" || call.name == "rename_ticket_type" || call.name == "delete_ticket_type" {
                     run_ticket_type_tool(call)
+                } else if call.name == "create_document" || call.name == "get_document" || call.name == "update_document" || call.name == "list_documents" || call.name == "delete_document" {
+                    run_document_tool(call)
                 } else {
                     run_tool(call)
                 }
@@ -91,6 +93,21 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
     let delete_ticket_type_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#,
     )?
+    let create_document_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"title":{"type":"string","description":"1 to 200 characters"},"body":{"type":"string","description":"Markdown; send a long document in parts with update_document and append"},"project":{"type":"string","description":"the owning project key; give exactly one of project and ticket"},"ticket":{"type":"string","description":"the owning ticket number such as BLD-1"}},"required":["title"]}"#,
+    )?
+    let get_document_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"id":{"type":"string","description":"a document ID such as DOC-1"},"offset":{"type":"integer","description":"the first character to read, or the next_offset of the previous reply"},"limit":{"type":"integer","description":"the most characters to read, at most 10000"}},"required":["id"]}"#,
+    )?
+    let update_document_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"id":{"type":"string","description":"a document ID such as DOC-1"},"title":{"type":"string"},"body":{"type":"string","description":"replaces the body, or is added at its end when append is true"},"append":{"type":"boolean"}},"required":["id"]}"#,
+    )?
+    let list_documents_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"project":{"type":"string","description":"a project key; give exactly one of project and ticket"},"ticket":{"type":"string","description":"a ticket number such as BLD-1"},"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
+    )?
+    let delete_document_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"id":{"type":"string","description":"a document ID such as DOC-1"}},"required":["id"]}"#,
+    )?
     let catalog = mcp.Catalog.new(
         mcp.Catalog.Spec {
             tools: [
@@ -108,6 +125,11 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
                 mcp.Tool.new("list_ticket_types", "List ticket types ordered by name, at most 50 per call.", move list_ticket_types_schema),
                 mcp.Tool.new("rename_ticket_type", "Rename a ticket type and the tickets that have it.", move rename_ticket_type_schema),
                 mcp.Tool.new("delete_ticket_type", "Remove a ticket type that no ticket has.", move delete_ticket_type_schema),
+                mcp.Tool.new("create_document", "Create a Markdown document owned by a project or a ticket.", move create_document_schema),
+                mcp.Tool.new("get_document", "Read a document by its ID, in parts when it is long.", move get_document_schema),
+                mcp.Tool.new("update_document", "Change the title of a document, or replace or append to its body.", move update_document_schema),
+                mcp.Tool.new("list_documents", "List the documents of a project or a ticket without their bodies, at most 50 per call.", move list_documents_schema),
+                mcp.Tool.new("delete_document", "Delete a document.", move delete_document_schema),
             ],
         },
     )?
