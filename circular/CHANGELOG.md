@@ -4,6 +4,13 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-30
+
+### Added
+
+- Search tickets by text (`CBUY-9`): `list_tickets` takes an optional `query`. A ticket matches when every word appears in its title, description or comments, in any order; the words may be spread across those fields and across different comments. ASCII letters match in either case, accented letters only in the same case, part of a word matches, and `%` and `_` are ordinary characters. It combines with every filter, `sort` and `after` paging. A blank query is refused with `a search query must not be blank`, a longer one with `a search query has at most 200 characters`, and one with more words with `a search query has at most 8 words`. The reply format is unchanged and does not show where a match was found.
+- Storage: no change to existing tables or stored data, and no migration.
+
 ## [1.1.0] - 2026-12-30
 
 ### Added

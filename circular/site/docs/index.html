@@ -49,7 +49,7 @@
         </details>
       </aside>
       <div class="manual-content">
-        <p class="eyebrow">Circular / Documentation · v1.1.0</p>
+        <p class="eyebrow">Circular / Documentation · v1.2.0</p>
         <h1>Work with<br>Circular<span class="accent">.</span></h1>
         <p class="manual-lead">Circular is self-hosted. There is no public service. Deploy to your own Cloudflare account or build and run locally from source, then connect your agent and use all 33 tools.</p>
         <section class="manual-section" id="install">
@@ -253,7 +253,7 @@ npx wrangler dev --var LOCAL_ACCESS_BYPASS:1</code></pre></div>
           </article>
           <article class="tool" id="list_tickets">
             <h3><a href="#list_tickets"><code>list_tickets</code></a></h3>
-            <p>List tickets ordered by team and number, priority or due date, at most 50 per call.</p>
+            <p>List tickets ordered by team and number, priority or due date, at most 50 per call. Search them by text with <code>query</code>.</p>
             <div class="table-wrap">
               <table>
                 <thead>
@@ -270,6 +270,7 @@ npx wrangler dev --var LOCAL_ACCESS_BYPASS:1</code></pre></div>
                   <tr><td><code>status</code></td><td>string</td><td>Optional</td><td>Use Backlog, Todo, In Progress, Done, or Canceled.</td></tr>
                   <tr><td><code>after</code></td><td>string</td><td>Optional</td><td>Use the <code>after</code> value from the previous response to get the next page.</td></tr>
                   <tr><td><code>parent</code></td><td>string</td><td>Optional</td><td>Only direct sub-tickets of this ticket number.</td></tr>
+                  <tr><td><code>query</code></td><td>string</td><td>Optional</td><td>Search text. Only tickets whose title, description or comments contain every word, in any order; the words may be spread across those fields and across comments. Part of a word matches. ASCII letters match in either case, accented letters only in the same case, and <code>%</code> and <code>_</code> are ordinary characters. Not blank, at most 200 characters and 8 words. Combines with the other filters, <code>sort</code> and <code>after</code>. The reply does not show where a match was found.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -680,7 +681,7 @@ npx wrangler dev --var LOCAL_ACCESS_BYPASS:1</code></pre></div>
       <div class="container footer-inner">
         <a class="brand" href="../index.html">
           <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><path fill-rule="evenodd" d="M15 1a14 14 0 1 1 0 28 14 14 0 0 1 0-28Zm0 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>circular</a>
-        <span>v1.1.0</span>
+        <span>v1.2.0</span>
         <div>
           <a href="index.html">Documentation</a>
           <a href="https://github.com/cloudbridgeuy/circular">GitHub</a>

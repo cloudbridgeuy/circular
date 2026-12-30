@@ -40,7 +40,7 @@ const EXPECTED_TOOLS = {
   create_ticket: shape(['team', 'title'], ['description', 'project', 'ticket_type', 'priority', 'due_date', 'score', 'parent']),
   get_ticket: shape(['number']),
   update_ticket: shape(['number'], ['title', 'description', 'status', 'project', 'ticket_type', 'priority', 'due_date', 'score', 'parent']),
-  list_tickets: shape([], ['team', 'project', 'ticket_type', 'status', 'priority', 'due_before', 'due_after', 'sort', 'after', 'parent']),
+  list_tickets: shape([], ['team', 'project', 'ticket_type', 'status', 'priority', 'due_before', 'due_after', 'sort', 'after', 'parent', 'query']),
   create_project: shape(['key', 'name'], ['description']),
   get_project: shape(['key']),
   update_project: shape(['key'], ['name', 'description']),

@@ -8,7 +8,8 @@ are public. The author’s instance is private. Run your own instance locally or
 
 ## What an agent can do
 
-- Organize tickets by team, project and ticket type. Filter and sort work by priority or due date.
+- Organize tickets by team, project and ticket type. Filter and sort work by priority or due date,
+  and search tickets by the text of their title, description and comments.
 - Break a ticket into sub-tickets and record blockers, even across teams.
 - Read the completion graph to find work that is ready. It lists each prerequisite once,
   before the work that depends on it. Circular refuses to mark a ticket Done while required work is open.
