@@ -4,6 +4,13 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-30
+
+### Added
+
+- List tickets that are ready to work on (`CBUY-10`): `list_tickets` takes an optional boolean `ready`. With `true` it returns only tickets that are not Done or Canceled and have no open direct blocker and no open direct sub-ticket. Done and Canceled blockers and sub-tickets hold nothing up. In Progress tickets count as ready; add `status` to narrow that. It agrees with the `ready` value `completion_graph` reports, so a sub-ticket of a blocked parent can still be ready. It combines with every filter, `query`, `sort` and `after` paging. `false` or null is the same as leaving it out. A value that is not a boolean is refused with `list_tickets: team, status, project, ticket_type, priority, due_before, due_after, sort, parent, after and query must be strings, and ready must be true or false`. The reply format is unchanged.
+- Storage: no change to existing tables or stored data, and no migration.
+
 ## [1.2.0] - 2026-12-30
 
 ### Added
