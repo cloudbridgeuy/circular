@@ -4,6 +4,19 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] - 2026-12-30
+
+### Changed
+
+- Upgrade Blood from 0.0.25 to 0.0.28 (`CBUY-39`): Blood 0.0.28 is now needed to build Circular. There are still 36 tools, with no new tool options.
+- Blood’s `mcp` package changes four rare protocol replies, which MCP clients could notice:
+  - `server/discover` now lists only protocol version `2026-07-28`.
+  - The `Unsupported protocol version` error now lists only protocol version `2026-07-28`.
+  - `tools/list` with an invalid cursor is now refused with `-32602` instead of ignoring the cursor.
+  - A request id over 1,024 bytes is now refused with `-32600`.
+- `initialize` still accepts the older protocol versions exactly as before.
+- Storage: no schema change and no migration. Data written by the 0.0.25 build was read back identically by the 0.0.28 build on the local Cloudflare server.
+
 ## [1.7.0] - 2026-12-30
 
 ### Added
