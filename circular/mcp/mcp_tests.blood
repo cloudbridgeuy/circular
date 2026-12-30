@@ -2392,9 +2392,95 @@ test "ready false or null changes nothing and a ready that is not a boolean is r
             assert call("list_tickets", "{\"ready\":$value}") == call("list_tickets", "{}")
             assert call("list_tickets", "{\"team\":\"BLD\",\"ready\":$value}") == call("list_tickets", r#"{"team":"BLD"}"#)
         }
-        let message = "list_tickets: team, status, project, ticket_type, priority, due_before, due_after, sort, parent, after and query must be strings, and ready must be true or false"
+        let message = "list_tickets: team, status, project, ticket_type, priority, due_before, due_after, sort, parent, after and query must be strings, and ready and open must be true or false"
         for value in [r#""yes""#, r#""true""#, "1"] {
             assert refused_with("list_tickets", "{\"ready\":$value}", message)?
+        }
+    }
+}
+
+test "open lists every ticket that is not Done or Canceled, including blocked tickets and parents with open sub-tickets" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        open_tickets("BLD", 7)?
+        assert parent_of(child_of("BLD", "BLD-7"))? == "BLD-7"
+        assert moved("BLD-2", "Todo")?
+        assert moved("BLD-3", "In Progress")?
+        assert moved("BLD-4", "Done")?
+        assert moved("BLD-5", "Canceled")?
+        assert linked("add_blocker", "BLD-6", "BLD-1")
+        assert listed_numbers(r#"{"ready":true}"#)? == r#"["BLD-1","BLD-2","BLD-3","BLD-8"]"#
+        assert listed_numbers(r#"{"open":true}"#)? == r#"["BLD-1","BLD-2","BLD-3","BLD-6","BLD-7","BLD-8"]"#
+    }
+}
+
+test "open combines with every filter, with search, with ready, with sort and with paging over more than one page" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        assert started_project("roof")?
+        assert !refused(added_type("Repair"))?
+        assert !refused(detailed_ticket("OPS", r#""description":"The roof leaks.""#))?
+        assert !refused(detailed_ticket("OPS", r#""description":"Paint the door.""#))?
+        for _ in 0..110 {
+            assert !refused(detailed_ticket("BLD", r#""description":"The roof leaks.""#))?
+        }
+        for number in ["BLD-3", "BLD-4", "BLD-8"] {
+            assert !refused(change_ticket(number, r#""status":"Todo","project":"roof","ticket_type":"Repair","priority":"High","due_date":"2027-01-15","parent":"BLD-2""#))?
+        }
+        assert !refused(change_ticket("BLD-4", r#""priority":"Urgent""#))?
+        assert !refused(change_ticket("BLD-109", r#""priority":"Urgent""#))?
+        for pair in 0..55 {
+            let number = "BLD-${pair * 2 + 2}"
+            if pair % 3 == 0 {
+                assert linked("add_blocker", number, "OPS-1")
+            } else if pair % 3 == 1 {
+                assert moved(number, "Done")?
+            } else {
+                assert moved(number, "Canceled")?
+            }
+        }
+        let searched: Vec<str> = []
+        for index in 1..=110 {
+            if index % 2 == 1 || (index - 2) / 2 % 3 == 0 {
+                searched.push("BLD-$index")
+            }
+        }
+        searched.push("OPS-1")
+        let every = searched.clone()
+        every.push("OPS-2")
+        assert paged_numbers(r#""open":true"#, 76)? == std.json.encode(every)
+        assert paged_numbers(r#""open":true,"query":"LEAK roof""#, 75)? == std.json.encode(searched)
+        let ranked: Vec<str> = ["BLD-109", "BLD-3", "BLD-8"]
+        for number in every {
+            if number != "BLD-109" && number != "BLD-3" && number != "BLD-8" {
+                ranked.push(number.clone())
+            }
+        }
+        assert paged_numbers(r#""open":true,"sort":"priority""#, 76)? == std.json.encode(ranked)
+        assert paged_numbers(r#""open":true,"ready":true"#, 57)? == paged_numbers(r#""ready":true"#, 57)?
+        assert listed_numbers(r#"{"open":true,"team":"OPS"}"#)? == r#"["OPS-1","OPS-2"]"#
+        assert listed_numbers(r#"{"open":true,"status":"Done"}"#)? == "[]"
+        for filter in [r#""status":"Todo""#, r#""project":"roof""#, r#""ticket_type":"Repair""#, r#""priority":"High""#, r#""due_before":"2027-01-31""#, r#""due_after":"2027-01-01""#, r#""parent":"BLD-2""#] {
+            assert listed_numbers("{\"open\":true,$filter}")? == r#"["BLD-3","BLD-8"]"#
+        }
+    }
+}
+
+test "open false or null changes nothing and an open that is not a boolean is refused" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        open_tickets("BLD", 3)?
+        assert linked("add_blocker", "BLD-1", "BLD-2")
+        assert moved("BLD-3", "Done")?
+        assert listed_numbers("{}")? == r#"["BLD-1","BLD-2","BLD-3"]"#
+        for value in ["false", "null"] {
+            assert call("list_tickets", "{\"open\":$value}") == call("list_tickets", "{}")
+            assert call("list_tickets", "{\"team\":\"BLD\",\"open\":$value}") == call("list_tickets", r#"{"team":"BLD"}"#)
+        }
+        let message = "list_tickets: team, status, project, ticket_type, priority, due_before, due_after, sort, parent, after and query must be strings, and ready and open must be true or false"
+        for value in [r#""yes""#, r#""true""#, "1"] {
+            assert refused_with("list_tickets", "{\"open\":$value}", message)?
         }
     }
 }
