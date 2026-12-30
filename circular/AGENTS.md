@@ -17,7 +17,8 @@ JavaScript is an approved exception to the Blood-only rule for the adapter in `s
 loading, string passing, HTTP in and out, the SQL call, verifying Cloudflare Access login, and
 serving static site assets. The `ASSETS` binding serves `circular/site/` for unauthenticated GET
 and HEAD requests outside `/mcp` and `/mcp/*`. Requests to `/mcp` and its descendants, write
-requests, and requests without the binding require a Cloudflare Access JWT and `OWNER_EMAIL`.
+requests, and requests without the binding require a Cloudflare Access JWT for either `OWNER_EMAIL` or a
+service token (see Caller identity).
 JavaScript integration tests in `scripts/` may exercise that adapter. JavaScript holds no business
 logic.
 
@@ -28,13 +29,16 @@ logic.
 
 ## Caller identity
 
-- `src/adapter.js` always removes a client-sent `X-Circular-Caller`. After the Access login check it sets that header to `encodeURIComponent(JSON.stringify({type:"user",name:email}))`, with the verified email trimmed and lowercased. Under `LOCAL_ACCESS_BYPASS` there is no verified identity, even if a JWT is sent, so the header is not set.
+- `src/adapter.js` admits a verified Access JWT that carries exactly one of an `email` claim equal to `OWNER_EMAIL` (trimmed, ignoring case) or a `common_name` claim, the Client ID of a service token. A JWT with both or neither gets 403.
+- `src/adapter.js` always removes a client-sent `X-Circular-Caller`. After the Access check it sets that header to `encodeURIComponent(JSON.stringify(identity))`, where `identity` is `{type:"user",name:ownerEmail}` for the owner or `{type:"token",client_id:clientId,owner:ownerEmail}` for a service token. `ownerEmail` is `OWNER_EMAIL` trimmed and lowercased; `clientId` is the claim unchanged. Under `LOCAL_ACCESS_BYPASS` there is no verified identity, even if a JWT is sent, so the header is not set.
 - `src/worker.js` decodes the header to a JSON string, empty when absent, and passes it into WASM on every `handle` call, including both calls of the attachment flow. It takes no identity from the body.
 - `circular.mcp.respond(request, caller)` treats empty caller bytes as no verified identity. It parses non-empty bytes once through core; if they are malformed it replies with a JSON-RPC error and writes nothing.
+- For a `token` caller, Blood looks up on every request the active persona holding that Client ID (case-sensitive) and granted by `owner`. The caller then has type `agent` or `system`, the persona name and its permission. With no such persona, or when storage fails during the lookup, the reply is the JSON-RPC error "this service token has no access".
+- `tool_effect` in `mcp/mcp.blood` is the one list of read tools. It sets `readOnlyHint` in `tools/list` and limits a read-only persona to those tools. The persona tools need a `user` caller.
 
 ## Attachments
 
-File bytes live in R2 (binding `ATTACHMENTS`, bucket `circular-attachments`). Metadata lives in SQLite (`attachments`, `attachment_seq`). Blood is synchronous and never sees file bytes, so `src/worker.js` has one narrow byte-shuttling exception. It applies only to `attach_file`, `get_attachment` and `delete_attachment`, behind the same `/mcp` Cloudflare Access JWT and `OWNER_EMAIL` gate as MCP requests.
+File bytes live in R2 (binding `ATTACHMENTS`, bucket `circular-attachments`). Metadata lives in SQLite (`attachments`, `attachment_seq`). Blood is synchronous and never sees file bytes, so `src/worker.js` has one narrow byte-shuttling exception. It applies only to `attach_file`, `get_attachment` and `delete_attachment`, behind the same `/mcp` Cloudflare Access check and persona permissions as MCP requests.
 
 - The HTTP body limit stays 64 KiB, except for a `tools/call` of `attach_file`, which may be up to 8 MiB.
 - Blood decides everything else: ticket, filename, content type, the 5 MiB (5242880 byte) limit, the `ATT-<seq>` ID and the R2 key `tickets/<ticket>/<id>`. A refusal writes nothing to R2 or SQLite.

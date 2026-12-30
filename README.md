@@ -16,12 +16,13 @@ are public. The author’s instance is private. Run your own instance locally or
 - Read the completion graph to find work that is ready. It lists each prerequisite once,
   before the work that depends on it. Circular refuses to mark a ticket Done while required work is open.
 - Keep Markdown documents on projects or tickets, comment on tickets and attach files.
-  Each new comment shows who wrote it, taken from the verified login, such as `you@example.com`.
+  Each new comment shows who wrote it: the verified login, such as `you@example.com`, or the persona.
   Comments made under the local login bypass have no author.
-- Register, list and revoke personas, which record what an AI agent or a script may do with a
-  Cloudflare service token. Personas cannot log in yet. Service tokens are still refused until a
-  later release. Give only the token’s Client ID, never its secret. These three tools work only
-  for a signed-in user, so they refuse under the local login bypass.
+- Let AI agents and scripts in as personas, each with its own Cloudflare service token and a
+  `read-only` or `read-write` permission. A persona may change only its own comments. Only a
+  signed-in user can register, list and revoke personas. Circular is given the token’s Client ID,
+  never its secret. The [manual](https://circular.cloudbridge.uy/docs/#personas) shows how to
+  set one up.
 
 ## All 36 MCP tools
 
@@ -123,7 +124,8 @@ pins the toolchain. The application lives in `circular/`.
 
 ## Limits
 
-- Each deployment admits one owner email. Teams organize work within that account.
+- Each deployment admits one owner email, and the service tokens that owner registers as personas.
+  Teams organize work within that account.
 - HTTP request bodies are limited to 64 KiB, except `attach_file` requests, which can
   reach 8 MiB. Each decoded file is limited to 5 MiB.
 - Blood is pre-alpha. Use the pinned version to build Circular.

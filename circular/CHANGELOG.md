@@ -4,6 +4,17 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-30
+
+### Added
+
+- Let agent and system personas in (`CBUY-37`): an AI agent or a script can now use `/mcp` with a Cloudflare service token registered as a persona. The tool count stays 36.
+  - To set one up, create a service token in Cloudflare Zero Trust, add a Service Auth policy for it to the Access application, register its Client ID with `register_persona`, and send the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers with each request. The secret is never given to Circular.
+  - A request is admitted with the owner’s email login or a service token, never both. The Client ID is matched exactly, including case, to an active persona granted by the current owner, on every request, so a revoke takes effect on the next one. Unregistered, revoked and former-owner tokens get `this service token has no access`, as does any token when the lookup fails in storage.
+  - A `read-only` persona may use only the 14 read tools, which `tools/list` now marks as read-only. A `read-write` persona may use every tool except the three persona tools, which only a signed-in user may use.
+  - Comments by a persona carry `"author": {"type": "agent" or "system", "name": "<persona name>"}`, and keep the name after a revoke. A persona may edit or delete only its own comments. The owner’s rights over comments are unchanged.
+- Storage: no schema change. The comment author columns can now hold `agent` or `system`, and the `personas` table and its index, added in 1.6.0, are now also created on the first service-token request.
+
 ## [1.6.0] - 2026-12-30
 
 ### Added

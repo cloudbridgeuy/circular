@@ -50,7 +50,7 @@
         </details>
       </aside>
       <div class="manual-content">
-        <p class="eyebrow">Circular / Documentation · v1.6.0</p>
+        <p class="eyebrow">Circular / Documentation · v1.7.0</p>
         <h1>Work with<br>Circular<span class="accent">.</span></h1>
         <p class="manual-lead">Circular is self-hosted. There is no public service. Deploy to your own Cloudflare account or build and run locally from source, then connect your agent and use all 36 tools.</p>
         <section class="manual-section" id="install">
@@ -72,7 +72,7 @@ npx wrangler login</code></pre></div>
           <h3>3. Create the attachment bucket</h3>
           <div class="code-wrap"><div class="code-label">TERMINAL <button class="copy" type="button" hidden aria-live="polite">Copy</button></div><pre tabindex="0"><code>npx wrangler r2 bucket create circular-attachments</code></pre></div>
           <h3>4. Configure Cloudflare Access</h3>
-          <p>In Cloudflare Zero Trust, open Access controls &gt; Applications and create a Self-Hosted application for <code>circular.example.com/mcp</code>. Add an Allow policy that includes only your owner email, shown as <code>&lt;your-email&gt;</code> below. Use that same address for <code>OWNER_EMAIL</code> and when signing in. Scoping Access to <code>/mcp</code> keeps <code>/</code> and <code>/docs/</code> public.</p>
+          <p>In Cloudflare Zero Trust, open Access controls &gt; Applications and create a Self-Hosted application for <code>circular.example.com/mcp</code>. Add an Allow policy that includes only your owner email, shown as <code>&lt;your-email&gt;</code> below. Use that same address for <code>OWNER_EMAIL</code> and when signing in. Scoping Access to <code>/mcp</code> keeps <code>/</code> and <code>/docs/</code> public. To let an agent or a script in as well, see <a class="manual-link" href="#personas">Personas</a>.</p>
           <h3>5. Enable OAuth and collect your settings</h3>
           <p>Edit the Access application, open Advanced settings and enable Managed OAuth. Follow <a class="manual-link" href="https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/">Cloudflare’s Managed OAuth guide</a>. Copy your team domain and the application’s 64-character AUD tag.</p>
           <h3>6. Build and deploy</h3>
@@ -87,7 +87,7 @@ npx wrangler deploy \
           <p class="number">02 / CONNECT AND VERIFY</p>
           <h2>Connect an agent<span class="accent">.</span></h2>
           <h3>1. Add your deployment</h3>
-          <p>Access is limited to the deployment owner’s account. Add Circular as an OAuth upstream in <code>~/.config/mcptools/config.toml</code>. Use <code>mcptools config path</code> to find the active file. Replace <code>circular.example.com</code> with your custom domain and keep <code>/mcp</code>.</p>
+          <p>OAuth sign-in is limited to the deployment owner’s account; agents and scripts can connect as <a class="manual-link" href="#personas">personas</a>. Add Circular as an OAuth upstream in <code>~/.config/mcptools/config.toml</code>. Use <code>mcptools config path</code> to find the active file. Replace <code>circular.example.com</code> with your custom domain and keep <code>/mcp</code>.</p>
           <div class="code-wrap">
             <div class="code-label">CONFIG.TOML <button class="copy" type="button" hidden aria-live="polite">Copy</button></div>
             <pre tabindex="0">
@@ -491,7 +491,7 @@ npx wrangler dev --var LOCAL_ACCESS_BYPASS:1</code></pre></div>
         <section class="manual-section" id="comments">
           <p class="number">09 / REFERENCE</p>
           <h2>Comments<span class="accent">.</span></h2>
-          <p>Every new comment shows who wrote it. The replies of <code>add_comment</code>, <code>list_comments</code> and <code>edit_comment</code> include <code>"author": {"type": "user", "name": "you@example.com"}</code>. The name is the email of the verified login, in lower case. No tool option can set it. Editing keeps the original author. Comments written before 1.5.0, and comments made under the local login bypass, have no <code>author</code> field.</p>
+          <p>Every new comment shows who wrote it. The replies of <code>add_comment</code>, <code>list_comments</code> and <code>edit_comment</code> include <code>"author": {"type": "user", "name": "you@example.com"}</code>. For a signed-in user, the name is the email of the verified login, in lower case. For a <a class="manual-link" href="#personas">persona</a>, <code>type</code> is <code>agent</code> or <code>system</code> and <code>name</code> is the persona name, which stays on its comments after it is revoked. No tool option can set the author. Editing keeps the original author. A persona may edit or delete only its own comments; the owner’s rights over comments are unchanged. Comments written before 1.5.0, and comments made under the local login bypass, have no <code>author</code> field.</p>
           <article class="tool" id="add_comment">
             <h3><a href="#add_comment"><code>add_comment</code></a></h3>
             <p>Add a Markdown comment to a ticket.</p>
@@ -682,8 +682,24 @@ npx wrangler dev --var LOCAL_ACCESS_BYPASS:1</code></pre></div>
         <section class="manual-section" id="personas">
           <p class="number">12 / REFERENCE</p>
           <h2>Personas<span class="accent">.</span></h2>
-          <p>A persona records which Cloudflare service token is meant to act as which AI agent or script, and what it may do.</p>
-          <p class="manual-note"><strong>Personas cannot log in yet.</strong> Service tokens are still refused. Login comes in a later release. Give only the token’s Client ID, never its secret.</p>
+          <p>A persona lets an AI agent or a script in with a Cloudflare service token, and records its name and what it may do.</p>
+          <h3>Let a persona in</h3>
+          <ol>
+            <li>In Cloudflare Zero Trust, open Access controls &gt; Service credentials &gt; Service Tokens and create a service token. Copy its Client ID and Client Secret; Cloudflare shows the secret only once.</li>
+            <li>On the Access application for <code>circular.example.com/mcp</code>, add a policy with the <strong>Service Auth</strong> action that includes that token. Keep your owner Allow policy.</li>
+            <li>Signed in as the owner, call <code>register_persona</code> with the token’s Client ID. The secret is never given to Circular.</li>
+            <li>Have the agent or script send both headers with each request to <code>/mcp</code>.</li>
+          </ol>
+          <div class="code-wrap"><div class="code-label">HTTP HEADERS <button class="copy" type="button" hidden aria-live="polite">Copy</button></div><pre tabindex="0"><code>CF-Access-Client-Id: &lt;client-id&gt;
+CF-Access-Client-Secret: &lt;client-secret&gt;</code></pre></div>
+          <p>The Client ID is matched exactly, including case, to an active persona granted by the current owner. A token that is unregistered, revoked or granted by a former owner gets the error <code>this service token has no access</code>, as does any token when the lookup fails in storage.</p>
+          <h3>Permissions</h3>
+          <p>A <code>read-only</code> persona may use these 14 tools, which <code>tools/list</code> marks as read-only, and is refused every other tool:</p>
+          <p><code>get_team</code>, <code>list_teams</code>, <code>get_ticket</code>, <code>list_tickets</code>, <code>get_project</code>, <code>list_projects</code>, <code>list_ticket_types</code>, <code>get_document</code>, <code>list_documents</code>, <code>list_comments</code>, <code>list_blockers</code>, <code>completion_graph</code>, <code>list_attachments</code>, <code>get_attachment</code></p>
+          <p>A <code>read-write</code> persona may use every tool except <code>register_persona</code>, <code>list_personas</code> and <code>revoke_persona</code>. Any persona may edit or delete only its own comments.</p>
+          <h3>Revoke a persona</h3>
+          <p>Call <code>revoke_persona</code> with its name. The token is refused from its next request. Revoking is final, and the persona’s comments keep its name. It does not delete the token in Cloudflare, so also remove it from the Access policy or delete it in Zero Trust.</p>
+          <h3>Manage personas</h3>
           <p>Only a signed-in user can use these tools. Under the local login bypass there is no login, so all three refuse. Replies include <code>name</code>, <code>type</code>, <code>permission</code>, <code>client_id</code>, <code>granted_by</code> and <code>granted_at</code>, and <code>revoked_at</code> once revoked. <code>granted_by</code> is the email of the verified login, such as <code>you@example.com</code>. No tool option can set it.</p>
           <article class="tool" id="register_persona">
             <h3><a href="#register_persona"><code>register_persona</code></a></h3>
@@ -737,7 +753,7 @@ npx wrangler dev --var LOCAL_ACCESS_BYPASS:1</code></pre></div>
       <div class="container footer-inner">
         <a class="brand" href="../index.html">
           <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><path fill-rule="evenodd" d="M15 1a14 14 0 1 1 0 28 14 14 0 0 1 0-28Zm0 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>circular</a>
-        <span>v1.6.0</span>
+        <span>v1.7.0</span>
         <div>
           <a href="index.html">Documentation</a>
           <a href="https://github.com/cloudbridgeuy/circular">GitHub</a>
