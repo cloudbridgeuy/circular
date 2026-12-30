@@ -26,6 +26,12 @@ logic.
   writing, so a refused request leaves nothing saved.
 - Too-large data gets a clear error, not a trap.
 
+## Caller identity
+
+- `src/adapter.js` always removes a client-sent `X-Circular-Caller`. After the Access login check it sets that header to `encodeURIComponent(JSON.stringify({type:"user",name:email}))`, with the verified email trimmed and lowercased. Under `LOCAL_ACCESS_BYPASS` there is no verified identity, even if a JWT is sent, so the header is not set.
+- `src/worker.js` decodes the header to a JSON string, empty when absent, and passes it into WASM on every `handle` call, including both calls of the attachment flow. It takes no identity from the body.
+- `circular.mcp.respond(request, caller)` treats empty caller bytes as no verified identity. It parses non-empty bytes once through core; if they are malformed it replies with a JSON-RPC error and writes nothing.
+
 ## Attachments
 
 File bytes live in R2 (binding `ATTACHMENTS`, bucket `circular-attachments`). Metadata lives in SQLite (`attachments`, `attachment_seq`). Blood is synchronous and never sees file bytes, so `src/worker.js` has one narrow byte-shuttling exception. It applies only to `attach_file`, `get_attachment` and `delete_attachment`, behind the same `/mcp` Cloudflare Access JWT and `OWNER_EMAIL` gate as MCP requests.
@@ -56,6 +62,7 @@ Run these from `circular/`, with `blood` on `PATH`. Local only: never log in or 
 | Serve on localhost | `npm run dev` |
 | Access tests | `npm run test:auth` |
 | Attachment tests | `npm run test:attachments` |
+| Caller identity test | `npm run test:caller` |
 | Restart check | `npm run test:restart` |
 
 Cloudflare Access requires `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, and `OWNER_EMAIL` configured for deployed MCP requests. The owner email is matched case-insensitively against the Access assertion email. The restart check sets `LOCAL_ACCESS_BYPASS=1` for loopback requests only; do not configure this variable in Wrangler deployment settings.

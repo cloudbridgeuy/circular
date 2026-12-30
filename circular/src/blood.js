@@ -25,15 +25,20 @@ export function loadBlood(module, exec) {
   wasm.__wasm_call_ctors();
 
   return {
-    handle(request) {
+    handle(request, caller) {
       const input = encoder.encode(request);
+      const identity = encoder.encode(caller);
+      const identitySize = identity.length || 1;
       const inputPtr = wasm.blood_alloc(input.length, 16) >>> 0;
+      const identityPtr = wasm.blood_alloc(identitySize, 16) >>> 0;
       const replyPtr = wasm.blood_alloc(REPLY_CAPACITY, 16) >>> 0;
-      if (!inputPtr || !replyPtr) throw new Error("blood_alloc failed");
+      if (!inputPtr || !identityPtr || !replyPtr) throw new Error("blood_alloc failed");
       bytes(inputPtr, input.length).set(input);
-      const length = wasm.handle(inputPtr, input.length, replyPtr, REPLY_CAPACITY);
+      bytes(identityPtr, identity.length).set(identity);
+      const length = wasm.handle(inputPtr, input.length, identityPtr, identity.length, replyPtr, REPLY_CAPACITY);
       const reply = text(replyPtr, length);
       wasm.blood_free(inputPtr, input.length);
+      wasm.blood_free(identityPtr, identitySize);
       wasm.blood_free(replyPtr, REPLY_CAPACITY);
       return reply;
     },

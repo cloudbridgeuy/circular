@@ -1,0 +1,43 @@
+namespace circular.lib.core
+
+@derive(Eq, Show)
+pub struct CallerName {
+    priv text: str
+}
+
+@derive(Eq, Show)
+pub enum Caller {
+    User { name: CallerName }
+}
+
+@derive(Copy, Show)
+pub enum CallerNameError {
+    Blank
+    TooLong
+    ContainsNul
+}
+
+pub const CALLER_NAME_LIMIT: u64 = 320
+
+pub fn CallerName.parse(raw: str) -> CallerName fails { CallerNameError } {
+    for i in 0..raw.len() {
+        if raw.byte(i) == 0 {
+            fail CallerNameError.ContainsNul
+        }
+    }
+    if raw.trim().is_empty() {
+        fail CallerNameError.Blank
+    }
+    let code_points: u64 = 0
+    for _ in raw.chars() {
+        code_points += 1
+    }
+    if code_points > CALLER_NAME_LIMIT {
+        fail CallerNameError.TooLong
+    }
+    CallerName { text: raw.clone() }
+}
+
+pub fn CallerName.as_str(name: CallerName) -> view str {
+    name.text
+}

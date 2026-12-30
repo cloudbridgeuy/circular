@@ -16,9 +16,11 @@ export class Circular extends DurableObject {
     const envelope = parseJson(body);
     const tool = envelope?.method === "tools/call" ? envelope.params?.name : undefined;
     if (length > MAX_REQUEST_BYTES && tool !== "attach_file") return tooLarge();
+    const caller = decodeCaller(request.headers.get("X-Circular-Caller"));
+    if (caller === null) return failure(envelope?.id ?? null, "internal error: the caller could not be read");
     try {
-      if (tool === "attach_file") return await this.attach(envelope);
-      const reply = this.handle(envelope?.method === "tools/call" ? JSON.stringify(envelope) : body);
+      if (tool === "attach_file") return await this.attach(envelope, caller);
+      const reply = this.handle(envelope?.method === "tools/call" ? JSON.stringify(envelope) : body, caller);
       if (tool === "get_attachment") return await this.withContent(reply);
       if (tool === "delete_attachment") return await this.withoutContent(reply);
       return respond(reply);
@@ -28,18 +30,18 @@ export class Circular extends DurableObject {
     }
   }
 
-  handle(body) {
+  handle(body, caller) {
     try {
       const sql = this.ctx.storage.sql;
       this.blood ??= loadBlood(wasmModule, (statement, params) => sql.exec(statement, ...params).raw().toArray());
-      return this.ctx.storage.transactionSync(() => this.blood.handle(body));
+      return this.ctx.storage.transactionSync(() => this.blood.handle(body, caller));
     } catch (error) {
       this.blood = null;
       throw error;
     }
   }
 
-  async attach(envelope) {
+  async attach(envelope, caller) {
     const { content_base64: encoded, ...metadata } = envelope.params.arguments ?? {};
     const bytes = decodeBase64(encoded);
     if (!bytes) return refusal(envelope.id, "content_base64 must be standard base64 with padding");
@@ -48,14 +50,14 @@ export class Circular extends DurableObject {
     const params = { ...envelope.params, arguments: { ...metadata, size: bytes.length, sha256 } };
     const forwarded = JSON.stringify({ ...envelope, params });
     if (byteLength(forwarded) > MAX_REQUEST_BYTES) return tooLarge();
-    const reply = this.handle(forwarded);
+    const reply = this.handle(forwarded, caller);
     const record = accepted(reply);
     if (!record) return respond(reply);
     try {
       await this.env.ATTACHMENTS.put(record.key, bytes);
     } catch (error) {
       console.error("r2 put failed:", error.message);
-      this.handle(JSON.stringify({ ...envelope, params: { name: "delete_attachment", arguments: { id: record.id } } }));
+      this.handle(JSON.stringify({ ...envelope, params: { name: "delete_attachment", arguments: { id: record.id } } }), caller);
       return refusal(envelope.id, "the file content could not be stored");
     }
     return respond(reply);
@@ -86,6 +88,14 @@ export class Circular extends DurableObject {
       return refusal(JSON.parse(reply).id, `attachment ${record.id} was deleted but its content could not be removed`);
     }
     return respond(reply);
+  }
+}
+
+function decodeCaller(header) {
+  try {
+    return decodeURIComponent(header ?? "");
+  } catch {
+    return null;
   }
 }
 

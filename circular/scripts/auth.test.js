@@ -197,3 +197,29 @@ test('missing assets binding denies static reads', async () => {
   const response = await worker.fetch(new Request('https://service.example/'), env);
   assert.equal(response.status, 403);
 });
+
+test('the Durable Object gets the verified caller and never a caller the client sent', async context => {
+  context.mock.method(globalThis, 'fetch', async () => Response.json({ keys: [jwk] }));
+  const fake = encodeURIComponent(JSON.stringify({ type: 'user', name: 'mallory@example.com' }));
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  const forward = async (url, env, headers) => {
+    const forwarded = [];
+    const namespace = {
+      idFromName: () => 'id',
+      get: () => ({ fetch(request) { forwarded.push(request); return new Response('forwarded', { status: 201 }); } }),
+    };
+    const request = new Request(url, { method: 'POST', headers: { 'X-Circular-Caller': fake, ...headers }, body });
+    const response = await worker.fetch(request, { ...env, CIRCULAR: namespace });
+    assert.equal(response.status, 201);
+    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded[0].method, 'POST');
+    assert.equal(await forwarded[0].text(), body);
+    return forwarded[0].headers.get('X-Circular-Caller');
+  };
+  const jwt = await token({ email: ' Owner@Example.COM ' });
+  const signed = await forward('https://service.example/mcp', config, { 'cf-access-jwt-assertion': jwt });
+  assert.deepEqual(JSON.parse(decodeURIComponent(signed)), { type: 'user', name: 'owner@example.com' });
+  const bypass = { ...config, LOCAL_ACCESS_BYPASS: '1' };
+  assert.equal(await forward('http://localhost/mcp', bypass, {}), null);
+  assert.equal(await forward('http://127.0.0.1/mcp', bypass, { 'cf-access-jwt-assertion': jwt }), null);
+});

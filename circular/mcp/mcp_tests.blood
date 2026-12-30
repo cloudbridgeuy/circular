@@ -33,8 +33,12 @@ priv struct ListedTeam {
 }
 
 priv fn call(tool: str, arguments: str) -> str needs { Db } {
+    call_as("", tool, arguments)
+}
+
+priv fn call_as(caller: str, tool: str, arguments: str) -> str needs { Db } {
     let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$arguments}}"
-    respond(std.bytes.of_str(request)).to_str() ?? ""
+    respond(std.bytes.of_str(request), std.bytes.of_str(caller)).to_str() ?? ""
 }
 
 priv fn refused(reply: str) -> bool fails { std.json.Bad } {
@@ -1281,6 +1285,13 @@ priv struct CommentArguments {
 }
 
 @derive(std.Json)
+priv struct ShownAuthor {
+    @std.Json(rename: "type")
+    kind: str
+    name: str
+}
+
+@derive(std.Json)
 priv struct ShownComment {
     id: str
     ticket: str
@@ -1288,6 +1299,8 @@ priv struct ShownComment {
     created_at: str
     @std.Json(omit_empty)
     updated_at: Option<str>
+    @std.Json(omit_empty)
+    author: Option<ShownAuthor> = .None
 }
 
 priv struct CommentPage {
@@ -2482,5 +2495,120 @@ test "open false or null changes nothing and an open that is not a boolean is re
         for value in [r#""yes""#, r#""true""#, "1"] {
             assert refused_with("list_tickets", "{\"open\":$value}", message)?
         }
+    }
+}
+
+priv const ANA: str = r#"{"type":"user","name":"ana@example.com"}"#
+priv const BEN: str = r#"{"type":"user","name":"ben@example.com"}"#
+priv const BY_ANA: str = r#""author":{"type":"user","name":"ana@example.com"}"#
+
+test "a comment records its verified author, shows it when listed and keeps it when another caller edits" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert opened("BLD")? == "BLD-1"
+        let added = call_as(ANA, "add_comment", comment_addition("BLD-1", "First"))
+        assert !refused(added)?
+        assert added.contains(BY_ANA)
+        let listed = call_as(BEN, "list_comments", r#"{"ticket":"BLD-1"}"#)
+        assert !refused(listed)?
+        assert listed.contains(BY_ANA)
+        let edited = call_as(BEN, "edit_comment", comment_edit("CMT-1", "Revised"))
+        assert !refused(edited)?
+        assert edited.contains("Revised")
+        assert edited.contains(BY_ANA)
+        assert !edited.contains("ben@example.com")
+        let relisted = call("list_comments", r#"{"ticket":"BLD-1"}"#)
+        assert relisted.contains("Revised")
+        assert relisted.contains(BY_ANA)
+        assert !relisted.contains("ben@example.com")
+    }
+}
+
+test "an author tool argument never sets or changes the author of a comment" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert opened("BLD")? == "BLD-1"
+        let claimed = r#""author":{"type":"user","name":"mallory@example.com"}"#
+        let addition = "{\"ticket\":\"BLD-1\",\"body\":\"Claimed\",$claimed}"
+        let anonymous = call("add_comment", addition)
+        assert !refused(anonymous)?
+        assert !anonymous.contains("\"author\"")
+        let anonymous_edit = call("edit_comment", "{\"id\":\"CMT-1\",\"body\":\"Still claimed\",$claimed}")
+        assert !refused(anonymous_edit)?
+        assert !anonymous_edit.contains("\"author\"")
+        let verified = call_as(ANA, "add_comment", addition)
+        assert !refused(verified)?
+        assert verified.contains(BY_ANA)
+        assert !verified.contains("mallory@example.com")
+        let verified_edit = call_as(BEN, "edit_comment", "{\"id\":\"CMT-2\",\"body\":\"Revised\",$claimed}")
+        assert !refused(verified_edit)?
+        assert verified_edit.contains(BY_ANA)
+        assert !verified_edit.contains("mallory@example.com")
+        let listed = comment_page(r#"{"ticket":"BLD-1"}"#)?
+        assert listed.comments.len() == 2
+        assert listed.comments[0].author.is_none()
+        assert std.json.encode(listed.comments[1].author.clone()) == ANA
+    }
+}
+
+test "comments stored before authors existed read without one and new comments there get one" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert opened("BLD")? == "BLD-1"
+        for statement in [
+            "CREATE TABLE comments (seq INTEGER PRIMARY KEY, ticket TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+            "CREATE TABLE comment_seq (scope TEXT PRIMARY KEY, last TEXT NOT NULL)",
+            "INSERT INTO comments (seq, ticket, body, created_at, updated_at) VALUES (1, 'BLD-1', 'Old', '2026-01-01T00:00:00Z', '')",
+            "INSERT INTO comment_seq (scope, last) VALUES ('comments', '1')",
+        ] {
+            let prepared = try Db.run(statement, [])
+            assert prepared.is_ok()
+        }
+        let old = call_as(ANA, "list_comments", r#"{"ticket":"BLD-1"}"#)
+        assert !refused(old)?
+        assert old.contains("\"body\":\"Old\"")
+        assert !old.contains("\"author\"")
+        let edited = call_as(ANA, "edit_comment", comment_edit("CMT-1", "Old, revised"))
+        assert !refused(edited)?
+        assert edited.contains("Old, revised")
+        assert !edited.contains("\"author\"")
+        let added = call_as(ANA, "add_comment", comment_addition("BLD-1", "New"))
+        assert !refused(added)?
+        assert added.contains("\"id\":\"CMT-2\"")
+        assert added.contains(BY_ANA)
+        let listed = comment_page(r#"{"ticket":"BLD-1"}"#)?
+        assert listed.comments.len() == 2
+        assert listed.comments[0].author.is_none()
+        assert std.json.encode(listed.comments[1].author.clone()) == ANA
+    }
+}
+
+priv fn user_caller(name: str) -> str {
+    "{\"type\":\"user\",\"name\":\"$name\"}"
+}
+
+test "a malformed caller is refused and nothing is saved" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert opened("BLD")? == "BLD-1"
+        let first = call_as(ANA, "add_comment", comment_addition("BLD-1", "First"))
+        assert !refused(first)?
+        let before = comment_rows("BLD-1")?
+        assert before.contains("First")
+        for caller in [
+            r#"{"type":"user","name":"#,
+            r#"{"type":"robot","name":"ana@example.com"}"#,
+            user_caller("   "),
+            user_caller(r#"ana\u0000@example.com"#),
+            user_caller(repeated("𝔅", 321)),
+        ] {
+            let reply = call_as(caller, "add_comment", comment_addition("BLD-1", "Refused"))
+            assert reply.contains("\"error\":{")
+            assert !reply.contains("\"result\"")
+            assert comment_rows("BLD-1")? == before
+        }
+        let longest = call_as(user_caller(repeated("𝔅", 320)), "add_comment", comment_addition("BLD-1", "Longest"))
+        assert !refused(longest)?
+        assert comment_page(r#"{"ticket":"BLD-1"}"#)?.comments.len() == 2
     }
 }

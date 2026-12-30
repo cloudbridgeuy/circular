@@ -21,6 +21,7 @@ pub struct Comment {
     pub body: CommentBody
     pub created_at: CommentTimestamp
     pub updated_at: Option<CommentTimestamp>
+    pub author: Option<Caller>
 }
 
 @derive(Copy, Show)
@@ -154,13 +155,14 @@ pub fn Comment.create(
     move ticket: TicketNumber,
     move body: CommentBody,
     move created_at: CommentTimestamp,
+    move author: Option<Caller>,
     tickets: [TicketNumber],
 ) -> Comment fails { CommentTicketError, CommentCreateError } {
     Comment.require_ticket(ticket, tickets)?
     if last == std.u64.MAX {
         fail CommentCreateError.NumbersExhausted
     }
-    Comment { id: CommentId { seq: last + 1 }, ticket, body, created_at, updated_at: .None }
+    Comment { id: CommentId { seq: last + 1 }, ticket, body, created_at, updated_at: .None, author }
 }
 
 pub fn Comment.edit(
@@ -174,5 +176,6 @@ pub fn Comment.edit(
         body,
         created_at: comment.created_at,
         updated_at: .Some(updated_at),
+        author: comment.author,
     }
 }

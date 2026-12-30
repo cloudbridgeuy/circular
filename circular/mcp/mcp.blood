@@ -11,15 +11,47 @@ pub service Db {
     fn run(statement: str, params: [str]) -> Vec<Vec<str>> fails { StorageError };
 }
 
-pub fn respond(request: [u8]) -> Vec<u8> needs { Db } {
-    try { serve(request)? } catch {
+pub fn respond(request: [u8], caller: [u8]) -> Vec<u8> needs { Db } {
+    try { serve(request, parse_caller(caller)?)? } catch {
+        InvalidCaller { .. } => std.bytes.of_str(INVALID_CALLER_REPLY),
         mcp.Error { .. } => std.bytes.of_str(SERVER_SETUP_FAILED_REPLY),
     }
 }
 
 priv const SERVER_SETUP_FAILED_REPLY: str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"server setup failed"}}"#
 
-priv fn serve(request: [u8]) -> Vec<u8> needs { Db } fails { mcp.Error } {
+priv const INVALID_CALLER_REPLY: str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"the verified caller is malformed"}}"#
+
+@derive(std.Json)
+priv struct CallerRecord {
+    @std.Json(rename: "type")
+    kind: str
+    name: str
+}
+
+@derive(Copy, Show)
+priv struct InvalidCaller {}
+
+priv fn parse_caller(raw: [u8]) -> Option<circular.lib.core.Caller> fails { InvalidCaller } {
+    if raw.is_empty() {
+        return .None
+    }
+    try {
+        let record = std.json.decode_bytes<CallerRecord>(raw)?
+        if record.kind != "user" {
+            fail InvalidCaller {}
+        }
+        .Some(.User { name: circular.lib.core.CallerName.parse(record.name)? })
+    } catch {
+        std.json.Bad { .. } => fail InvalidCaller {},
+        circular.lib.core.CallerNameError.Blank => fail InvalidCaller {},
+        circular.lib.core.CallerNameError.TooLong => fail InvalidCaller {},
+        circular.lib.core.CallerNameError.ContainsNul => fail InvalidCaller {},
+        InvalidCaller { .. } => fail InvalidCaller {},
+    }
+}
+
+priv fn serve(request: [u8], move caller: Option<circular.lib.core.Caller>) -> Vec<u8> needs { Db } fails { mcp.Error } {
     let session = new_session()?
     if !opens_session(request) {
         resume_handshake(mut session)
@@ -36,7 +68,7 @@ priv fn serve(request: [u8]) -> Vec<u8> needs { Db } fails { mcp.Error } {
                 } else if call.name == "create_document" || call.name == "get_document" || call.name == "update_document" || call.name == "list_documents" || call.name == "delete_document" {
                     run_document_tool(call)
                 } else if call.name == "add_comment" || call.name == "edit_comment" || call.name == "delete_comment" || call.name == "list_comments" {
-                    run_comment_tool(call)
+                    run_comment_tool(call, move caller)
                 } else if call.name == "add_blocker" || call.name == "remove_blocker" || call.name == "list_blockers" {
                     run_blocker_tool(call)
                 } else if call.name == "completion_graph" {

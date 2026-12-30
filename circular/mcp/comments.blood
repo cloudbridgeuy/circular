@@ -34,6 +34,8 @@ priv struct CommentRecord {
     created_at: str
     @std.Json(omit_empty)
     updated_at: Option<str>
+    @std.Json(omit_empty)
+    author: Option<CallerRecord>
 }
 
 @derive(std.Json)
@@ -51,10 +53,10 @@ priv struct UnknownComment {
     id: circular.lib.core.CommentId
 }
 
-priv fn run_comment_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
+priv fn run_comment_tool(call: mcp.Tool.Call, move caller: Option<circular.lib.core.Caller>) -> mcp.Tool.Result needs { Db } {
     try {
         match call.name {
-            "add_comment" => add_comment(call)?,
+            "add_comment" => add_comment(call, move caller)?,
             "edit_comment" => edit_comment(call)?,
             "delete_comment" => delete_comment(call)?,
             _ => list_comments(call)?,
@@ -77,7 +79,7 @@ priv fn run_comment_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
     }
 }
 
-priv fn add_comment(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn add_comment(call: mcp.Tool.Call, move author: Option<circular.lib.core.Caller>) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TicketNumberError,
     circular.lib.core.CommentBodyError,
@@ -93,12 +95,13 @@ priv fn add_comment(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
     ensure_comment_schema()?
     let last = last_comment_sequence()?
     let created_at = current_timestamp()?
-    let comment = circular.lib.core.Comment.create(last, move ticket, move body, move created_at, tickets)?
+    let comment = circular.lib.core.Comment.create(last, move ticket, move body, move created_at, move author, tickets)?
     let record = comment_record(comment)
     let sequence = "${circular.lib.core.CommentId.seq(comment.id)}"
+    let stored_as = record.author.clone() ?? CallerRecord { kind: "", name: "" }
     let _ = Db.run(
-        "INSERT INTO comments (seq, ticket, body, created_at, updated_at) VALUES (CAST(? AS INTEGER), ?, ?, ?, '')",
-        [sequence.clone(), record.ticket.clone(), record.body.clone(), record.created_at.clone()],
+        "INSERT INTO comments (seq, ticket, body, created_at, updated_at, author_type, author_name) VALUES (CAST(? AS INTEGER), ?, ?, ?, '', ?, ?)",
+        [sequence.clone(), record.ticket.clone(), record.body.clone(), record.created_at.clone(), stored_as.kind.clone(), stored_as.name.clone()],
     )?
     let _ = Db.run(
         "INSERT INTO comment_seq (scope, last) VALUES ('comments', ?) ON CONFLICT (scope) DO UPDATE SET last = excluded.last",
@@ -194,6 +197,13 @@ priv fn comment_record(comment: circular.lib.core.Comment) -> CommentRecord {
         } else {
             .None
         },
+        author: if comment.author is .Some(author) { .Some(caller_record(author)) } else { .None },
+    }
+}
+
+priv fn caller_record(caller: circular.lib.core.Caller) -> CallerRecord {
+    match caller {
+        .User { name } => CallerRecord { kind: "user", name: circular.lib.core.CallerName.as_str(name).to_owned() },
     }
 }
 
@@ -204,8 +214,18 @@ priv fn comment_position(raw: str) -> u64 fails { InvalidCommentAfter } {
 }
 
 priv fn ensure_comment_schema() needs { Db } fails { StorageError } {
-    let _ = Db.run("CREATE TABLE IF NOT EXISTS comments (seq INTEGER PRIMARY KEY, ticket TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)", [])?
+    let _ = Db.run("CREATE TABLE IF NOT EXISTS comments (seq INTEGER PRIMARY KEY, ticket TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, author_type TEXT NOT NULL DEFAULT '', author_name TEXT NOT NULL DEFAULT '')", [])?
+    for column in ["author_type", "author_name"] {
+        ensure_comment_column(column)?
+    }
     let _ = Db.run("CREATE TABLE IF NOT EXISTS comment_seq (scope TEXT PRIMARY KEY, last TEXT NOT NULL)", [])?
+}
+
+priv fn ensure_comment_column(column: str) needs { Db } fails { StorageError } {
+    let found = Db.run("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'comments' AND sql LIKE ?", ["%$column%"])?
+    if found.is_empty() {
+        let _ = Db.run("ALTER TABLE comments ADD COLUMN $column TEXT NOT NULL DEFAULT ''", [])?
+    }
 }
 
 priv fn last_comment_sequence() -> u64 needs { Db } fails { StorageError } {
@@ -232,13 +252,13 @@ priv fn stored_comment(move id: circular.lib.core.CommentId) -> circular.lib.cor
     StorageError,
 } {
     let rows = Db.run(
-        "SELECT ticket, body, created_at, updated_at FROM comments WHERE seq = CAST(? AS INTEGER)",
+        "SELECT ticket, body, created_at, updated_at, author_type, author_name FROM comments WHERE seq = CAST(? AS INTEGER)",
         ["${circular.lib.core.CommentId.seq(id)}"],
     )?
     if rows.is_empty() {
         fail UnknownComment { id }
     }
-    if rows[0].len() != 4 {
+    if rows[0].len() != 6 {
         fail StorageError.Unreadable
     }
     try {
@@ -248,6 +268,7 @@ priv fn stored_comment(move id: circular.lib.core.CommentId) -> circular.lib.cor
             body: circular.lib.core.CommentBody.parse(rows[0][1])?,
             created_at: stored_timestamp(rows[0][2])?,
             updated_at: if rows[0][3].is_empty() { .None } else { .Some(stored_timestamp(rows[0][3])?) },
+            author: stored_author(rows[0][4], rows[0][5])?,
         }
     } catch {
         circular.lib.core.TicketNumberError.Malformed => fail StorageError.Unreadable,
@@ -257,6 +278,20 @@ priv fn stored_comment(move id: circular.lib.core.CommentId) -> circular.lib.cor
         StorageError.Failed => fail StorageError.Failed,
         StorageError.TooLarge => fail StorageError.TooLarge,
         StorageError.Unreadable => fail StorageError.Unreadable,
+    }
+}
+
+priv fn stored_author(kind: str, name: str) -> Option<circular.lib.core.Caller> fails { StorageError } {
+    if kind.is_empty() && name.is_empty() {
+        return .None
+    }
+    if kind != "user" {
+        fail StorageError.Unreadable
+    }
+    try { .Some(.User { name: circular.lib.core.CallerName.parse(name)? }) } catch {
+        circular.lib.core.CallerNameError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.CallerNameError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.CallerNameError.ContainsNul => fail StorageError.Unreadable,
     }
 }
 

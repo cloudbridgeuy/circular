@@ -24,9 +24,9 @@ priv layer Db.Durable: circular.mcp.Db needs { Sql } {
 }
 
 @export("handle")
-pub fn handle(request: [u8], mut reply: [u8]) -> u32 needs { Sql } {
+pub fn handle(request: [u8], caller: [u8], mut reply: [u8]) -> u32 needs { Sql } {
     provide { Db.Durable } {
-        let answer = circular.mcp.respond(request)
+        let answer = circular.mcp.respond(request, caller)
         let bytes = if answer.len() > reply.len() { std.bytes.of_str(TOO_LARGE_REPLY) } else { answer }
         for i in 0..bytes.len() {
             reply[i] = bytes[i]
