@@ -12,25 +12,46 @@ priv struct TeamRecord {
 }
 
 @derive(std.Json)
+priv struct TeamQuery {
+    key: str
+}
+
+@derive(std.Json)
 priv struct TeamList {
     teams: Vec<TeamRecord>
     @std.Json(omit_empty)
     after: Option<str>
 }
 
+priv struct UnknownTeam {
+    key: circular.lib.core.TeamKey
+}
+
 priv fn run_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
     try {
-        if call.name == "create_team" { create_team(call)? } else { list_teams(call)? }
+        match call.name {
+            "create_team" => create_team(call)?,
+            "get_team" => get_team(call)?,
+            "update_team" => update_team(call)?,
+            _ => list_teams(call)?,
+        }
     } catch {
         circular.lib.core.TeamKeyError.NotTwoToFiveLetters => refusal("a team key is 2 to 5 letters"),
         circular.lib.core.TeamNameError.Blank => refusal("a team name must not be blank"),
         circular.lib.core.TeamNameError.TooLong => refusal("a team name has at most 100 characters"),
         circular.lib.core.CreateTeamError.KeyInUse { key } => refusal("team key ${circular.lib.core.TeamKey.as_str(key)} is already in use"),
+        UnknownTeam { key } => refusal("team ${circular.lib.core.TeamKey.as_str(key)} does not exist"),
         StorageError.Failed => refusal("storage failed"),
         StorageError.TooLarge => refusal("the stored teams are too large to read"),
         StorageError.Unreadable => refusal("the stored teams are unreadable"),
         InvalidAfter { .. } => refusal("list_teams: after must be the after value of a previous reply"),
-        std.json.Bad { .. } => refusal("create_team needs a string key and a string name"),
+        std.json.Bad { .. } => refusal(
+            match call.name {
+                "get_team" => "get_team needs a string key",
+                "update_team" => "update_team needs a string key and a string name",
+                _ => "create_team needs a string key and a string name",
+            },
+        ),
         mcp.Error { .. } => refusal("the result could not be encoded"),
     }
 }
@@ -55,6 +76,39 @@ priv fn create_team(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
     let team = circular.lib.core.Team.create(move key, move name, holders)?
     let record = record_of(team)
     let _ = Db.run("INSERT INTO teams (key, name) VALUES (?, ?)", [record.key.clone(), record.name.clone()])?
+    mcp.Tool.Result.structured(record)?
+}
+
+priv fn get_team(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TeamKeyError,
+    UnknownTeam,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<TeamQuery>()?
+    let key = circular.lib.core.TeamKey.parse(arguments.key)?
+    ensure_schema()?
+    let team = stored_team(move key)?
+    mcp.Tool.Result.structured(record_of(team))?
+}
+
+priv fn update_team(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TeamKeyError,
+    circular.lib.core.TeamNameError,
+    UnknownTeam,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<TeamRecord>()?
+    let key = circular.lib.core.TeamKey.parse(arguments.key)?
+    let name = circular.lib.core.TeamName.parse(arguments.name)?
+    ensure_schema()?
+    let stored = stored_team(move key)?
+    let team = circular.lib.core.Team.rename(move stored, move name)
+    let record = record_of(team)
+    let _ = Db.run("UPDATE teams SET name = ? WHERE key = ?", [record.name.clone(), record.key.clone()])?
     mcp.Tool.Result.structured(record)?
 }
 
@@ -88,6 +142,14 @@ priv fn position_of(arguments: str) -> str fails { InvalidAfter } {
 
 priv fn ensure_schema() needs { Db } fails { StorageError } {
     let _ = Db.run("CREATE TABLE IF NOT EXISTS teams (key TEXT PRIMARY KEY, name TEXT NOT NULL)", [])?
+}
+
+priv fn stored_team(move key: circular.lib.core.TeamKey) -> circular.lib.core.Team needs { Db } fails { UnknownTeam, StorageError } {
+    let teams = stored_teams("SELECT key, name FROM teams WHERE key = ?", [circular.lib.core.TeamKey.as_str(key).to_owned()])?
+    if teams.is_empty() {
+        fail UnknownTeam { key }
+    }
+    teams.pop() catch { NotFound => fail StorageError.Unreadable }
 }
 
 priv fn stored_teams(query: str, params: [str]) -> Vec<circular.lib.core.Team> needs { Db } fails { StorageError } {

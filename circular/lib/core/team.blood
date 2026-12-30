@@ -74,3 +74,7 @@ pub fn Team.create(move key: TeamKey, move name: TeamName, existing: [Team]) -> 
     }
     Team { key, name }
 }
+
+pub fn Team.rename(move team: Team, move name: TeamName) -> Team {
+    Team { key: team.key, name }
+}

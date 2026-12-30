@@ -2140,3 +2140,47 @@ test "a bad attachment request or an unknown attachment is refused with nothing 
         assert shown_attachment(attach("BLD-1", "notes.txt", size))? == attachment_as("ATT-1", "notes.txt", "application/octet-stream", 1)
     }
 }
+
+priv fn shown_team(reply: str) -> str fails { std.json.Bad } {
+    let content = std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?
+    std.json.encode(content.decode<ListedTeam>()?)
+}
+
+priv fn read_team(key: str) -> str needs { Db } {
+    call("get_team", "{\"key\":\"$key\"}")
+}
+
+test "a team is read by its key in either case and an unknown key is refused" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        let expected = r#"{"key":"BLD","name":"Builders"}"#
+        assert shown_team(read_team("BLD"))? == expected
+        assert shown_team(read_team("bld"))? == expected
+        assert refused_with("get_team", r#"{"key":"ops"}"#, "team OPS does not exist")?
+    }
+}
+
+test "a renamed team shows its new name and keeps its tickets and numbering" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        assert opened("BLD")? == "BLD-1"
+        let renamed = r#"{"key":"BLD","name":"Makers"}"#
+        assert shown_team(call("update_team", r#"{"key":"bld","name":"  Makers  "}"#))? == renamed
+        assert shown_team(read_team("BLD"))? == renamed
+        assert std.json.encode(listed_teams()?) == r#"[{"key":"BLD","name":"Makers"},{"key":"OPS","name":"Operators"}]"#
+        assert ticket_number(read_ticket("BLD-1"))? == "BLD-1"
+        assert opened("BLD")? == "BLD-2"
+    }
+}
+
+test "a blank or too long name or an unknown key is refused and no team changes" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert refused_with("update_team", r#"{"key":"BLD","name":"   "}"#, "a team name must not be blank")?
+        let long = "{\"key\":\"BLD\",\"name\":\"${repeated("𝔅", 101)}\"}"
+        assert refused_with("update_team", long, "a team name has at most 100 characters")?
+        assert refused_with("update_team", r#"{"key":"ops","name":"Operators"}"#, "team OPS does not exist")?
+        assert std.json.encode(listed_teams()?) == r#"[{"key":"BLD","name":"Builders"}]"#
+    }
+}

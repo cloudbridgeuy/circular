@@ -65,6 +65,12 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
     let list_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
     )?
+    let get_team_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"key":{"type":"string","description":"2 to 5 ASCII letters"}},"required":["key"]}"#,
+    )?
+    let update_team_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"key":{"type":"string","description":"2 to 5 ASCII letters"},"name":{"type":"string"}},"required":["key","name"]}"#,
+    )?
     let create_ticket_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"team":{"type":"string","description":"the team key"},"title":{"type":"string"},"description":{"type":"string"},"project":{"type":"string","description":"a project key"},"ticket_type":{"type":"string","description":"a ticket type name"},"priority":{"type":"string","enum":["Urgent","High","Medium","Low"]},"due_date":{"type":"string","description":"a calendar date written YYYY-MM-DD"},"score":{"type":"integer","description":"1 to 100"},"parent":{"type":"string","description":"the ticket number of the parent ticket"}},"required":["team","title"]}"#,
     )?
@@ -157,6 +163,8 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
             tools: [
                 mcp.Tool.new("create_team", "Create a team.", move create_schema),
                 mcp.Tool.new("list_teams", "List teams ordered by key, at most 50 per call.", move list_schema),
+                mcp.Tool.new("get_team", "Read a team by its key.", move get_team_schema),
+                mcp.Tool.new("update_team", "Change the name of a team.", move update_team_schema),
                 mcp.Tool.new("create_ticket", "Create a ticket in a team.", move create_ticket_schema),
                 mcp.Tool.new("get_ticket", "Read a ticket by its number.", move get_ticket_schema),
                 mcp.Tool.new("update_ticket", "Change the title, description, status, project, type, priority, due date, score or parent of a ticket.", move update_ticket_schema),
