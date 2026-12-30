@@ -75,6 +75,8 @@ priv fn serve(request: [u8], move caller: Option<circular.lib.core.Caller>) -> V
                     run_graph_tool(call)
                 } else if call.name == "attach_file" || call.name == "list_attachments" || call.name == "get_attachment" || call.name == "delete_attachment" {
                     run_attachment_tool(call)
+                } else if call.name == "register_persona" || call.name == "list_personas" || call.name == "revoke_persona" {
+                    run_persona_tool(call, move caller)
                 } else {
                     run_tool(call)
                 }
@@ -190,6 +192,15 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
     let delete_attachment_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"id":{"type":"string","description":"an attachment ID such as ATT-1"}},"required":["id"]}"#,
     )?
+    let register_persona_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"name":{"type":"string","description":"1 to 100 characters, unique ignoring ASCII case, never reusable"},"type":{"type":"string","enum":["agent","system"]},"permission":{"type":"string","enum":["read-only","read-write"]},"client_id":{"type":"string","description":"the Client ID of the Cloudflare service token, never its secret"}},"required":["name","type","permission","client_id"]}"#,
+    )?
+    let list_personas_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
+    )?
+    let revoke_persona_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"name":{"type":"string","description":"the persona name, ignoring ASCII case"}},"required":["name"]}"#,
+    )?
     let catalog = mcp.Catalog.new(
         mcp.Catalog.Spec {
             tools: [
@@ -226,6 +237,9 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
                 mcp.Tool.new("list_attachments", "List the attachments of a ticket without their content, at most 50 per call.", move list_attachments_schema),
                 mcp.Tool.new("get_attachment", "Read an attachment and its content by its ID.", move get_attachment_schema),
                 mcp.Tool.new("delete_attachment", "Delete an attachment and its content.", move delete_attachment_schema),
+                mcp.Tool.new("register_persona", "Grant an AI agent or a script access through its Cloudflare service token. Only a signed-in user can.", move register_persona_schema),
+                mcp.Tool.new("list_personas", "List personas, revoked ones included, ordered by name, at most 50 per call. Only a signed-in user can.", move list_personas_schema),
+                mcp.Tool.new("revoke_persona", "Revoke a persona for good. Only a signed-in user can.", move revoke_persona_schema),
             ],
         },
     )?

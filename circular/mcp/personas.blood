@@ -1,0 +1,275 @@
+namespace circular.mcp
+
+@derive(std.Json)
+priv struct NewPersona {
+    name: str
+    @std.Json(rename: "type")
+    kind: str
+    permission: str
+    client_id: str
+}
+
+@derive(std.Json)
+priv struct PersonaReference {
+    name: str
+}
+
+@derive(std.Json)
+priv struct PersonaRecord {
+    name: str
+    @std.Json(rename: "type")
+    kind: str
+    permission: str
+    client_id: str
+    granted_by: str
+    granted_at: str
+    @std.Json(omit_empty)
+    revoked_at: Option<str>
+}
+
+@derive(std.Json)
+priv struct PersonaList {
+    personas: Vec<PersonaRecord>
+    @std.Json(omit_empty)
+    after: Option<str>
+}
+
+@derive(Copy, Show)
+priv struct SignInRequired {}
+
+@derive(Show)
+priv struct UnknownPersona {
+    name: circular.lib.core.PersonaName
+}
+
+priv fn run_persona_tool(call: mcp.Tool.Call, move caller: Option<circular.lib.core.Caller>) -> mcp.Tool.Result needs { Db } {
+    try {
+        let user = signed_in_user(move caller)?
+        match call.name {
+            "register_persona" => register_persona(call, move user)?,
+            "revoke_persona" => revoke_persona(call)?,
+            _ => list_personas(call)?,
+        }
+    } catch {
+        SignInRequired { .. } => refusal("only a signed-in user can manage personas"),
+        circular.lib.core.PersonaNameError.Blank => refusal("a persona name must not be blank"),
+        circular.lib.core.PersonaNameError.TooLong => refusal("a persona name has at most 100 characters"),
+        circular.lib.core.PersonaNameError.ContainsNul => refusal("a persona name must not contain a NUL character"),
+        circular.lib.core.PersonaKindError.Unknown => refusal("a persona type must be agent or system"),
+        circular.lib.core.PermissionError.Unknown => refusal("a permission must be read-only or read-write"),
+        circular.lib.core.ClientIdError.Blank => refusal("a Client ID must not be blank"),
+        circular.lib.core.ClientIdError.ContainsSpace => refusal("a Client ID must not contain spaces"),
+        circular.lib.core.ClientIdError.NotPrintableAscii => refusal("a Client ID may contain only printable ASCII characters"),
+        circular.lib.core.ClientIdError.TooLong => refusal("a Client ID has at most 128 characters"),
+        circular.lib.core.PersonaError.DuplicateName { name } => refusal("persona name ${circular.lib.core.PersonaName.as_str(name)} is already taken"),
+        circular.lib.core.PersonaError.DuplicateClientId { holder } => refusal("this Client ID already belongs to an active persona, ${circular.lib.core.PersonaName.as_str(holder)}"),
+        circular.lib.core.PersonaError.AlreadyRevoked { name } => refusal("persona ${circular.lib.core.PersonaName.as_str(name)} is already revoked"),
+        UnknownPersona { name } => refusal("persona ${circular.lib.core.PersonaName.as_str(name)} does not exist"),
+        InvalidAfter { .. } => refusal("list_personas: after must be the after value of a previous reply"),
+        StorageError.Failed => refusal("storage failed"),
+        StorageError.TooLarge => refusal("the stored personas are too large to read"),
+        StorageError.Unreadable => refusal("the stored personas are unreadable"),
+        std.json.Bad { .. } => refusal("register_persona needs a string name, type, permission and client_id, revoke_persona needs a string name"),
+        mcp.Error { .. } => refusal("the result could not be encoded"),
+    }
+}
+
+priv fn signed_in_user(move caller: Option<circular.lib.core.Caller>) -> circular.lib.core.CallerName fails { SignInRequired } {
+    let .Some(verified) = caller else {
+        fail SignInRequired {}
+    }
+    match move verified {
+        .User { name } => name,
+    }
+}
+
+priv fn register_persona(call: mcp.Tool.Call, move granted_by: circular.lib.core.CallerName) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.PersonaNameError,
+    circular.lib.core.PersonaKindError,
+    circular.lib.core.PermissionError,
+    circular.lib.core.ClientIdError,
+    circular.lib.core.PersonaError,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<NewPersona>()?
+    let name = circular.lib.core.PersonaName.parse(arguments.name)?
+    let kind = circular.lib.core.PersonaKind.parse(arguments.kind)?
+    let permission = circular.lib.core.Permission.parse(arguments.permission)?
+    let client_id = circular.lib.core.ClientId.parse(arguments.client_id)?
+    ensure_persona_schema()?
+    let existing = personas_named(name)?
+    for holder in active_holders(client_id)? {
+        existing.push(holder.clone())
+    }
+    let granted_at = current_timestamp()?
+    let persona = circular.lib.core.Persona.register(move name, kind, permission, move client_id, move granted_by, move granted_at, existing)?
+    let record = persona_record(persona)
+    let _ = Db.run(
+        "INSERT INTO personas (key, name, type, permission, client_id, granted_by, granted_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            circular.lib.core.PersonaName.key(circular.lib.core.Persona.name(persona)),
+            record.name.clone(),
+            record.kind.clone(),
+            record.permission.clone(),
+            record.client_id.clone(),
+            record.granted_by.clone(),
+            record.granted_at.clone(),
+        ],
+    )?
+    mcp.Tool.Result.structured(record)?
+}
+
+priv fn revoke_persona(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.PersonaNameError,
+    circular.lib.core.PersonaError,
+    UnknownPersona,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<PersonaReference>()?
+    let name = circular.lib.core.PersonaName.parse(arguments.name)?
+    ensure_persona_schema()?
+    let stored = stored_persona(circular.lib.core.PersonaName.key(name))?
+    let .Some(persona) = stored else {
+        fail UnknownPersona { name }
+    }
+    let revoked_at = current_timestamp()?
+    let revoked = circular.lib.core.Persona.revoke(move persona, move revoked_at)?
+    let record = persona_record(revoked)
+    let _ = Db.run(
+        "UPDATE personas SET revoked_at = ? WHERE key = ? AND revoked_at = ''",
+        [record.revoked_at.clone() ?? "", circular.lib.core.PersonaName.key(name)],
+    )?
+    mcp.Tool.Result.structured(record)?
+}
+
+priv fn list_personas(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails { InvalidAfter, StorageError, mcp.Error } {
+    let position = persona_position(call.arguments_raw)?
+    ensure_persona_schema()?
+    let rows = Db.run("SELECT key FROM personas WHERE key > ? ORDER BY key ASC LIMIT ${PAGE_SIZE + 1}", [position])?
+    let personas: Vec<PersonaRecord> = []
+    let after: Option<str> = .None
+    for row in rows {
+        if row.len() != 1 {
+            fail StorageError.Unreadable
+        }
+        if personas.len() == PAGE_SIZE {
+            after = .Some(personas[PAGE_SIZE - 1].name.clone())
+            break
+        }
+        let .Some(persona) = stored_persona(row[0].clone())? else {
+            fail StorageError.Unreadable
+        }
+        personas.push(persona_record(persona))
+    }
+    mcp.Tool.Result.structured(PersonaList { personas, after })?
+}
+
+priv fn persona_position(arguments: str) -> str fails { InvalidAfter } {
+    try {
+        let json = std.bytes.of_str(arguments)
+        if std.json.Cursor.new(json).get_field("after")? is .Some(after) {
+            circular.lib.core.PersonaName.key(circular.lib.core.PersonaName.parse(after.as_str()?)?)
+        } else {
+            ""
+        }
+    } catch {
+        std.json.Bad { .. } => fail InvalidAfter {},
+        circular.lib.core.PersonaNameError.Blank => fail InvalidAfter {},
+        circular.lib.core.PersonaNameError.TooLong => fail InvalidAfter {},
+        circular.lib.core.PersonaNameError.ContainsNul => fail InvalidAfter {},
+    }
+}
+
+priv fn persona_record(persona: circular.lib.core.Persona) -> PersonaRecord {
+    let name = circular.lib.core.Persona.name(persona)
+    let client_id = circular.lib.core.Persona.client_id(persona)
+    let granted_by = circular.lib.core.Persona.granted_by(persona)
+    let granted_at = circular.lib.core.Persona.granted_at(persona)
+    PersonaRecord {
+        name: circular.lib.core.PersonaName.as_str(name).to_owned(),
+        kind: circular.lib.core.PersonaKind.as_str(circular.lib.core.Persona.kind(persona)),
+        permission: circular.lib.core.Permission.as_str(circular.lib.core.Persona.permission(persona)),
+        client_id: circular.lib.core.ClientId.as_str(client_id).to_owned(),
+        granted_by: circular.lib.core.CallerName.as_str(granted_by).to_owned(),
+        granted_at: circular.lib.core.CommentTimestamp.as_str(granted_at).to_owned(),
+        revoked_at: match circular.lib.core.Persona.status(persona) {
+            .Active => .None,
+            .Revoked { at } => .Some(circular.lib.core.CommentTimestamp.as_str(at).to_owned()),
+        },
+    }
+}
+
+priv fn ensure_persona_schema() needs { Db } fails { StorageError } {
+    let _ = Db.run("CREATE TABLE IF NOT EXISTS personas (key TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, permission TEXT NOT NULL, client_id TEXT NOT NULL, granted_by TEXT NOT NULL, granted_at TEXT NOT NULL, revoked_at TEXT NOT NULL DEFAULT '')", [])?
+    let _ = Db.run("CREATE UNIQUE INDEX IF NOT EXISTS personas_active_client_id ON personas (client_id) WHERE revoked_at = ''", [])?
+}
+
+priv fn personas_named(name: circular.lib.core.PersonaName) -> Vec<circular.lib.core.Persona> needs { Db } fails { StorageError } {
+    let personas: Vec<circular.lib.core.Persona> = []
+    if stored_persona(circular.lib.core.PersonaName.key(name))? is .Some(persona) {
+        personas.push(persona.clone())
+    }
+    personas
+}
+
+priv fn active_holders(client_id: circular.lib.core.ClientId) -> Vec<circular.lib.core.Persona> needs { Db } fails { StorageError } {
+    let rows = Db.run(
+        "SELECT name, type, permission, client_id, granted_by, granted_at, revoked_at FROM personas WHERE client_id = ? AND revoked_at = ''",
+        [circular.lib.core.ClientId.as_str(client_id).to_owned()],
+    )?
+    let personas: Vec<circular.lib.core.Persona> = []
+    for row in rows {
+        personas.push(parsed_persona(row)?)
+    }
+    personas
+}
+
+priv fn stored_persona(move key: str) -> Option<circular.lib.core.Persona> needs { Db } fails { StorageError } {
+    let rows = Db.run("SELECT name, type, permission, client_id, granted_by, granted_at, revoked_at FROM personas WHERE key = ?", [key])?
+    if rows.is_empty() {
+        return .None
+    }
+    .Some(parsed_persona(rows[0])?)
+}
+
+priv fn parsed_persona(row: [str]) -> circular.lib.core.Persona fails { StorageError } {
+    if row.len() != 7 {
+        fail StorageError.Unreadable
+    }
+    try {
+        let status: circular.lib.core.PersonaStatus = if row[6].is_empty() {
+            .Active
+        } else {
+            .Revoked { at: stored_timestamp(row[6])? }
+        }
+        circular.lib.core.Persona.restore(
+            circular.lib.core.PersonaName.parse(row[0])?,
+            circular.lib.core.PersonaKind.parse(row[1])?,
+            circular.lib.core.Permission.parse(row[2])?,
+            circular.lib.core.ClientId.parse(row[3])?,
+            circular.lib.core.CallerName.parse(row[4])?,
+            stored_timestamp(row[5])?,
+            move status,
+        )
+    } catch {
+        circular.lib.core.PersonaNameError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.PersonaNameError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.PersonaNameError.ContainsNul => fail StorageError.Unreadable,
+        circular.lib.core.PersonaKindError.Unknown => fail StorageError.Unreadable,
+        circular.lib.core.PermissionError.Unknown => fail StorageError.Unreadable,
+        circular.lib.core.ClientIdError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.ClientIdError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.ClientIdError.ContainsSpace => fail StorageError.Unreadable,
+        circular.lib.core.ClientIdError.NotPrintableAscii => fail StorageError.Unreadable,
+        circular.lib.core.CallerNameError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.CallerNameError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.CallerNameError.ContainsNul => fail StorageError.Unreadable,
+        StorageError.Failed => fail StorageError.Failed,
+        StorageError.TooLarge => fail StorageError.TooLarge,
+        StorageError.Unreadable => fail StorageError.Unreadable,
+    }
+}

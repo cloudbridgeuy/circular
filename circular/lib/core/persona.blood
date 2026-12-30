@@ -1,0 +1,229 @@
+namespace circular.lib.core
+
+@derive(Eq, Show)
+pub struct PersonaName {
+    priv text: str
+}
+
+@derive(Eq, Show)
+pub struct ClientId {
+    priv text: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum PersonaKind {
+    Agent
+    System
+}
+
+@derive(Copy, Eq, Show)
+pub enum Permission {
+    ReadOnly
+    ReadWrite
+}
+
+@derive(Eq, Show)
+pub enum PersonaStatus {
+    Active
+    Revoked { at: CommentTimestamp }
+}
+
+@derive(Eq, Show)
+pub struct Persona {
+    priv name: PersonaName
+    priv kind: PersonaKind
+    priv permission: Permission
+    priv client_id: ClientId
+    priv granted_by: CallerName
+    priv granted_at: CommentTimestamp
+    priv status: PersonaStatus
+}
+
+@derive(Copy, Show)
+pub enum PersonaNameError {
+    Blank
+    TooLong
+    ContainsNul
+}
+
+@derive(Copy, Show)
+pub enum ClientIdError {
+    Blank
+    TooLong
+    ContainsSpace
+    NotPrintableAscii
+}
+
+@derive(Copy, Show)
+pub enum PersonaKindError {
+    Unknown
+}
+
+@derive(Copy, Show)
+pub enum PermissionError {
+    Unknown
+}
+
+@derive(Show)
+pub enum PersonaError {
+    DuplicateName { name: PersonaName }
+    DuplicateClientId { holder: PersonaName }
+    AlreadyRevoked { name: PersonaName }
+}
+
+pub const PERSONA_NAME_LIMIT: u64 = 100
+pub const CLIENT_ID_LIMIT: u64 = 128
+
+pub fn PersonaName.parse(raw: str) -> PersonaName fails { PersonaNameError } {
+    for i in 0..raw.len() {
+        if raw.byte(i) == 0 {
+            fail PersonaNameError.ContainsNul
+        }
+    }
+    let text = raw.trim()
+    if text.is_empty() {
+        fail PersonaNameError.Blank
+    }
+    if code_points(text) > PERSONA_NAME_LIMIT {
+        fail PersonaNameError.TooLong
+    }
+    PersonaName { text }
+}
+
+pub fn PersonaName.as_str(name: PersonaName) -> view str {
+    name.text
+}
+
+pub fn PersonaName.key(name: PersonaName) -> str {
+    std.text.ascii_lower_str(name.text)
+}
+
+pub fn ClientId.parse(raw: str) -> ClientId fails { ClientIdError } {
+    if raw.trim().is_empty() {
+        fail ClientIdError.Blank
+    }
+    if raw.contains(" ") {
+        fail ClientIdError.ContainsSpace
+    }
+    for i in 0..raw.len() {
+        if raw.byte(i) < '!' || raw.byte(i) > '~' {
+            fail ClientIdError.NotPrintableAscii
+        }
+    }
+    if raw.len() > CLIENT_ID_LIMIT {
+        fail ClientIdError.TooLong
+    }
+    ClientId { text: raw.clone() }
+}
+
+pub fn ClientId.as_str(client_id: ClientId) -> view str {
+    client_id.text
+}
+
+pub fn PersonaKind.parse(raw: str) -> PersonaKind fails { PersonaKindError } {
+    match raw {
+        "agent" => .Agent,
+        "system" => .System,
+        _ => fail PersonaKindError.Unknown,
+    }
+}
+
+pub fn PersonaKind.as_str(kind: PersonaKind) -> str {
+    match kind {
+        .Agent => "agent",
+        .System => "system",
+    }
+}
+
+pub fn Permission.parse(raw: str) -> Permission fails { PermissionError } {
+    match raw {
+        "read-only" => .ReadOnly,
+        "read-write" => .ReadWrite,
+        _ => fail PermissionError.Unknown,
+    }
+}
+
+pub fn Permission.as_str(permission: Permission) -> str {
+    match permission {
+        .ReadOnly => "read-only",
+        .ReadWrite => "read-write",
+    }
+}
+
+pub fn Persona.register(
+    move name: PersonaName,
+    kind: PersonaKind,
+    permission: Permission,
+    move client_id: ClientId,
+    move granted_by: CallerName,
+    move granted_at: CommentTimestamp,
+    existing: [Persona],
+) -> Persona fails { PersonaError } {
+    let key = PersonaName.key(name)
+    for persona in existing {
+        if PersonaName.key(persona.name) == key {
+            fail PersonaError.DuplicateName { name: persona.name.clone() }
+        }
+    }
+    for persona in existing {
+        if persona.status is .Active && persona.client_id == client_id {
+            fail PersonaError.DuplicateClientId { holder: persona.name.clone() }
+        }
+    }
+    Persona { name, kind, permission, client_id, granted_by, granted_at, status: .Active }
+}
+
+pub fn Persona.restore(
+    move name: PersonaName,
+    kind: PersonaKind,
+    permission: Permission,
+    move client_id: ClientId,
+    move granted_by: CallerName,
+    move granted_at: CommentTimestamp,
+    move status: PersonaStatus,
+) -> Persona {
+    Persona { name, kind, permission, client_id, granted_by, granted_at, status }
+}
+
+pub fn Persona.revoke(move persona: Persona, move at: CommentTimestamp) -> Persona fails { PersonaError } {
+    if persona.status is .Revoked { .. } {
+        fail PersonaError.AlreadyRevoked { name: persona.name.clone() }
+    }
+    Persona {
+        name: persona.name,
+        kind: persona.kind,
+        permission: persona.permission,
+        client_id: persona.client_id,
+        granted_by: persona.granted_by,
+        granted_at: persona.granted_at,
+        status: .Revoked { at },
+    }
+}
+
+pub fn Persona.name(persona: Persona) -> PersonaName {
+    persona.name.clone()
+}
+
+pub fn Persona.kind(persona: Persona) -> PersonaKind {
+    persona.kind
+}
+
+pub fn Persona.permission(persona: Persona) -> Permission {
+    persona.permission
+}
+
+pub fn Persona.client_id(persona: Persona) -> ClientId {
+    persona.client_id.clone()
+}
+
+pub fn Persona.granted_by(persona: Persona) -> CallerName {
+    persona.granted_by.clone()
+}
+
+pub fn Persona.granted_at(persona: Persona) -> CommentTimestamp {
+    persona.granted_at.clone()
+}
+
+pub fn Persona.status(persona: Persona) -> PersonaStatus {
+    persona.status.clone()
+}

@@ -2612,3 +2612,189 @@ test "a malformed caller is refused and nothing is saved" {
         assert comment_page(r#"{"ticket":"BLD-1"}"#)?.comments.len() == 2
     }
 }
+
+@derive(std.Json)
+priv struct PersonaRequest {
+    name: str
+    @std.Json(rename: "type")
+    kind: str
+    permission: str
+    client_id: str
+}
+
+@derive(std.Json)
+priv struct ListedPersona {
+    name: str
+    @std.Json(rename: "type")
+    kind: str
+    permission: str
+    client_id: str
+    granted_by: str
+    granted_at: str
+    @std.Json(omit_empty)
+    revoked_at: Option<str>
+}
+
+priv struct PersonaPage {
+    personas: Vec<ListedPersona>
+    after: Option<str>
+}
+
+priv fn persona_request(name: str, kind: str, permission: str, client_id: str) -> str {
+    std.json.encode(PersonaRequest {
+        name: name.clone(),
+        kind: kind.clone(),
+        permission: permission.clone(),
+        client_id: client_id.clone(),
+    })
+}
+
+priv fn registered(name: str, client_id: str) -> bool needs { Db } fails { std.json.Bad } {
+    !refused(call_as(ANA, "register_persona", persona_request(name, "agent", "read-only", client_id)))?
+}
+
+priv fn persona_page(arguments: str) -> PersonaPage needs { Db } fails { std.json.Bad } {
+    let reply = std.bytes.of_str(call_as(ANA, "list_personas", arguments))
+    let content = std.json.Cursor.new(reply).field("result")?.field("structuredContent")?
+    let personas = content.field("personas")?.decode<Vec<ListedPersona>>()?
+    PersonaPage { personas, after: content.opt_str("after")? }
+}
+
+priv fn persona_names() -> str needs { Db } fails { std.json.Bad } {
+    std.json.encode([persona.name.clone() for persona in persona_page("{}")?.personas])
+}
+
+test "registered personas are listed with every field and who granted access" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        let claimed = r#"{"name":"  Scribe  ","type":"agent","permission":"read-write","client_id":"scribe.access","granted_by":"mallory@example.com"}"#
+        let agent = call_as(ANA, "register_persona", claimed)
+        assert !refused(agent)?
+        assert agent.contains(r#""name":"Scribe","type":"agent","permission":"read-write","client_id":"scribe.access","granted_by":"ana@example.com","granted_at":""#)
+        assert !agent.contains("mallory@example.com")
+        assert !agent.contains("revoked_at")
+        let system = call_as(BEN, "register_persona", persona_request("backup", "system", "read-only", "backup.access"))
+        assert !refused(system)?
+        let listed = persona_page("{}")?
+        assert listed.after.is_none()
+        assert listed.personas.len() == 2
+        let expected: Vec<ListedPersona> = [
+            ListedPersona {
+                name: "backup",
+                kind: "system",
+                permission: "read-only",
+                client_id: "backup.access",
+                granted_by: "ben@example.com",
+                granted_at: listed.personas[0].granted_at.clone(),
+                revoked_at: .None,
+            },
+            ListedPersona {
+                name: "Scribe",
+                kind: "agent",
+                permission: "read-write",
+                client_id: "scribe.access",
+                granted_by: "ana@example.com",
+                granted_at: listed.personas[1].granted_at.clone(),
+                revoked_at: .None,
+            },
+        ]
+        assert std.json.encode(listed.personas.clone()) == std.json.encode(expected)
+        for persona in listed.personas {
+            let _ = circular.lib.core.CommentTimestamp.parse(persona.granted_at)?
+        }
+    }
+}
+
+test "a refused persona call saves nothing and says why" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        let longest = repeated("𝔅", 100)
+        assert registered("Scout", "scout.access")?
+        assert registered(longest, "longest.access")?
+        for attempt in [
+            ("register_persona", persona_request("Anonymous", "agent", "read-only", "anonymous.access")),
+            ("list_personas", "{}"),
+            ("revoke_persona", r#"{"name":"Scout"}"#),
+        ] {
+            let reply = call(attempt.0, attempt.1)
+            assert refused(reply)?
+            assert reply.contains("only a signed-in user")
+            assert !reply.contains("scout.access")
+        }
+        for refusal_case in [
+            (persona_request("   ", "agent", "read-only", "blank.access"), "name must not be blank"),
+            (persona_request("Nul\0name", "agent", "read-only", "nul.access"), "NUL"),
+            (persona_request(repeated("𝔅", 101), "agent", "read-only", "long.access"), "at most 100 characters"),
+            (persona_request("Robot", "robot", "read-only", "robot.access"), "agent or system"),
+            (persona_request("Admin", "agent", "admin", "admin.access"), "read-only or read-write"),
+            (persona_request("Empty", "agent", "read-only", ""), "Client ID must not be blank"),
+            (persona_request("Spaced", "agent", "read-only", "spaced access"), "must not contain spaces"),
+            (persona_request("sCOUT", "agent", "read-only", "other.access"), "already taken"),
+            (persona_request("Twin", "agent", "read-only", "scout.access"), "belongs to an active persona"),
+        ] {
+            let reply = call_as(ANA, "register_persona", refusal_case.0)
+            assert refused(reply)?
+            assert reply.contains(refusal_case.1)
+        }
+        let listed = persona_page("{}")?
+        let kept: Vec<str> = ["Scout", longest.clone()]
+        assert persona_names()? == std.json.encode(kept)
+        assert listed.personas[0].revoked_at.is_none()
+        assert listed.personas[0].client_id == "scout.access"
+    }
+}
+
+test "revoking a persona is final and frees only its Client ID" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert registered("Scout", "scout.access")?
+        let granted = persona_page("{}")?.personas[0].granted_at.clone()
+        let revoked = call_as(BEN, "revoke_persona", r#"{"name":"sCOUT"}"#)
+        assert !refused(revoked)?
+        assert revoked.contains("\"revoked_at\":")
+        let listed = persona_page("{}")?
+        assert listed.personas.len() == 1
+        assert listed.personas[0].name == "Scout"
+        assert listed.personas[0].client_id == "scout.access"
+        assert listed.personas[0].granted_by == "ana@example.com"
+        assert listed.personas[0].granted_at == granted
+        let revoked_at = listed.personas[0].revoked_at ?? ""
+        let _ = circular.lib.core.CommentTimestamp.parse(revoked_at)?
+        let again = call_as(ANA, "revoke_persona", r#"{"name":"Scout"}"#)
+        assert refused(again)?
+        assert again.contains("already revoked")
+        let unknown = call_as(ANA, "revoke_persona", r#"{"name":"Ghost"}"#)
+        assert refused(unknown)?
+        assert unknown.contains("does not exist")
+        for name in ["Scout", "SCOUT"] {
+            let reused = call_as(ANA, "register_persona", persona_request(name, "agent", "read-only", "fresh.access"))
+            assert refused(reused)?
+            assert reused.contains("already taken")
+        }
+        assert (persona_page("{}")?.personas[0].revoked_at ?? "") == revoked_at
+        assert registered("Successor", "scout.access")?
+        let survivors: Vec<str> = ["Scout", "Successor"]
+        assert persona_names()? == std.json.encode(survivors)
+    }
+}
+
+test "51 personas are listed as a page of 50 and a page of 1" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        let expected: Vec<str> = []
+        for index in 0..51 {
+            let prefix = if index % 2 == 0 { "persona" } else { "Persona" }
+            expected.push("$prefix-${index / 10}${index % 10}")
+        }
+        for index in 0..51 {
+            assert registered(expected[50 - index], "token-$index")?
+        }
+        let first = persona_page("{}")?
+        assert first.personas.len() == 50
+        assert (first.after ?? "") == expected[49]
+        let second = persona_page(after_arguments(first.after ?? ""))?
+        assert second.personas.len() == 1
+        assert second.after.is_none()
+        let reached = [persona.name.clone() for persona in first.personas]
+        for persona in second.personas {
+            reached.push(persona.name.clone())
+        }
+        assert std.json.encode(reached) == std.json.encode(expected)
+    }
+}
