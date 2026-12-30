@@ -14,11 +14,11 @@ are public. The author’s instance is private. Run your own instance locally or
   before the work that depends on it. Circular refuses to mark a ticket Done while required work is open.
 - Keep Markdown documents on projects or tickets, comment on tickets and attach files.
 
-## All 31 MCP tools
+## All 33 MCP tools
 
 | Area | Tools |
 | --- | --- |
-| Teams | `create_team`, `list_teams` |
+| Teams | `create_team`, `list_teams`, `get_team`, `update_team` |
 | Tickets and sub-tickets | `create_ticket`, `get_ticket`, `update_ticket`, `list_tickets` |
 | Projects | `create_project`, `get_project`, `update_project`, `list_projects` |
 | Ticket types | `create_ticket_type`, `list_ticket_types`, `rename_ticket_type`, `delete_ticket_type` |

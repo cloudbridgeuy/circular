@@ -4,6 +4,13 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-30
+
+### Added
+
+- Read and rename a team (`CBUY-5`): `get_team` returns the `key` and `name` of a team by its `key`, in upper or lower case. `update_team` changes the name of a team and returns it; `key` and `name` are both required. The key never changes, so existing tickets and numbering are unaffected. An unknown key is refused with `team <KEY> does not exist`, and names are trimmed, must not be blank and have at most 100 characters.
+- Storage: no schema change and no migration.
+
 ## [1.0.0] - 2026-12-29
 
 Circular v1 is complete.

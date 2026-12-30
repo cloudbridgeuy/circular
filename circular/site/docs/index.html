@@ -49,9 +49,9 @@
         </details>
       </aside>
       <div class="manual-content">
-        <p class="eyebrow">Circular / Documentation · v1.0.0</p>
+        <p class="eyebrow">Circular / Documentation · v1.1.0</p>
         <h1>Work with<br>Circular<span class="accent">.</span></h1>
-        <p class="manual-lead">Circular is self-hosted. There is no public service. Deploy to your own Cloudflare account or build and run locally from source, then connect your agent and use all 31 tools.</p>
+        <p class="manual-lead">Circular is self-hosted. There is no public service. Deploy to your own Cloudflare account or build and run locally from source, then connect your agent and use all 33 tools.</p>
         <section class="manual-section" id="install">
           <p class="number">01 / SELF-HOST</p>
           <h2>Deploy Circular<span class="accent">.</span></h2>
@@ -155,6 +155,35 @@ npx wrangler dev --var LOCAL_ACCESS_BYPASS:1</code></pre></div>
                 </thead>
                 <tbody>
                   <tr><td><code>after</code></td><td>string</td><td>Optional</td><td>Use the <code>after</code> value from the previous response to get the next page.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="get_team">
+            <h3><a href="#get_team"><code>get_team</code></a></h3>
+            <p>Read a team by its key.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>key</code></td><td>string</td><td>Required</td><td>2 to 5 ASCII letters, in either case. An unknown key is refused.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="update_team">
+            <h3><a href="#update_team"><code>update_team</code></a></h3>
+            <p>Change the name of a team.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>key</code></td><td>string</td><td>Required</td><td>2 to 5 ASCII letters, in either case. An unknown key is refused.</td></tr>
+                  <tr><td><code>name</code></td><td>string</td><td>Required</td><td>The new name, at most 100 characters and not blank. The key never changes.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -651,7 +680,7 @@ npx wrangler dev --var LOCAL_ACCESS_BYPASS:1</code></pre></div>
       <div class="container footer-inner">
         <a class="brand" href="../index.html">
           <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><path fill-rule="evenodd" d="M15 1a14 14 0 1 1 0 28 14 14 0 0 1 0-28Zm0 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>circular</a>
-        <span>v1.0.0</span>
+        <span>v1.1.0</span>
         <div>
           <a href="index.html">Documentation</a>
           <a href="https://github.com/cloudbridgeuy/circular">GitHub</a>
