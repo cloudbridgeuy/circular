@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import worker from '../src/adapter.js';
 
 const crypto = webcrypto;
@@ -222,4 +223,62 @@ test('the Durable Object gets the verified caller and never a caller the client 
   const bypass = { ...config, LOCAL_ACCESS_BYPASS: '1' };
   assert.equal(await forward('http://localhost/mcp', bypass, {}), null);
   assert.equal(await forward('http://127.0.0.1/mcp', bypass, { 'cf-access-jwt-assertion': jwt }), null);
+});
+
+test('a service token is forwarded as the token caller and any other identity is refused', async context => {
+  const serviceToken = { email: undefined, sub: '', common_name: 'scout.access' };
+  const past = Math.floor(Date.now() / 1000) - 10;
+  const env = { ...config, OWNER_EMAIL: '  Owner@Example.COM ' };
+  const identities = [
+    ['both claims with the owner email', { common_name: 'scout.access' }],
+    ['both claims with another email', { common_name: 'scout.access', email: 'other@example.com' }],
+    ['neither claim', { email: undefined }],
+    ['both claims empty', { email: '', common_name: '' }],
+    ['empty common_name alone', { email: undefined, common_name: '' }],
+    ['blank common_name', { ...serviceToken, common_name: '   ' }],
+    ['numeric common_name', { ...serviceToken, common_name: 5 }],
+    ['array common_name', { ...serviceToken, common_name: ['scout.access'] }],
+    ['null common_name', { ...serviceToken, common_name: null }],
+    ['null email with common_name', { ...serviceToken, email: null }],
+    ['numeric email with common_name', { ...serviceToken, email: 5 }],
+    ['blank email with common_name', { ...serviceToken, email: '   ' }],
+    ['numeric common_name with owner email', { common_name: 5 }],
+    ['blank common_name with owner email', { common_name: '   ' }],
+    ['wrong audience', { ...serviceToken, aud: ['wrong'] }],
+    ['wrong issuer', { ...serviceToken, iss: 'https://wrong.example' }],
+    ['expired', { ...serviceToken, exp: past }],
+    ['not yet valid', { ...serviceToken, nbf: past + 600 }],
+  ];
+  const cases = await Promise.all(identities.map(async ([name, claims]) => ({ name, env, jwt: await token(claims), status: 403 })));
+  cases.push({ name: 'bad signature', env, jwt: await token(serviceToken, other.privateKey), status: 403 });
+  const jwt = await token(serviceToken);
+  cases.push({ name: 'OWNER_EMAIL missing', env: { ACCESS_TEAM_DOMAIN: team, ACCESS_AUD: audience }, jwt, status: 403 });
+  cases.push({ name: 'OWNER_EMAIL blank', env: { ...config, OWNER_EMAIL: '   ' }, jwt, status: 403 });
+  const { failures } = await check(context, cases);
+
+  const fake = encodeURIComponent(JSON.stringify({ type: 'user', name: 'owner@example.com' }));
+  const forwardedCaller = async claims => {
+    let header;
+    const namespace = {
+      idFromName: () => 'id',
+      get: () => ({ fetch(request) { header = request.headers.get('X-Circular-Caller'); return new Response('forwarded', { status: 201 }); } }),
+    };
+    const request = new Request('https://service.example/mcp', {
+      method: 'POST',
+      headers: { 'X-Circular-Caller': fake, 'cf-access-jwt-assertion': await token(claims) },
+    });
+    const response = await worker.fetch(request, { ...env, CIRCULAR: namespace });
+    return response.status === 201 ? JSON.parse(decodeURIComponent(header)) : response.status;
+  };
+  const service = { type: 'token', client_id: 'scout.access', owner: 'owner@example.com' };
+  const user = { type: 'user', name: 'owner@example.com' };
+  for (const [name, claims, expected] of [
+    ['service token without email', serviceToken, service],
+    ['service token with empty email', { ...serviceToken, email: '' }, service],
+    ['owner with empty common_name', { common_name: '' }, user],
+  ]) {
+    const actual = await forwardedCaller(claims);
+    if (!isDeepStrictEqual(actual, expected)) failures.push(`${name}: got ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`);
+  }
+  assert.deepEqual(failures, []);
 });

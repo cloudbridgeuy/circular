@@ -1,0 +1,22 @@
+namespace circular.lib.core
+
+@derive(Copy, Eq, Show)
+pub enum Access {
+    Unrestricted
+    Persona { permission: Permission }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Effect {
+    Reads
+    Changes
+}
+
+@derive(Copy, Show)
+pub struct ReadOnlyAccess {}
+
+pub fn Access.require(access: Access, effect: Effect) -> () fails { ReadOnlyAccess } {
+    if access is .Persona { permission } && permission == .ReadOnly && effect == .Changes {
+        fail ReadOnlyAccess {}
+    }
+}

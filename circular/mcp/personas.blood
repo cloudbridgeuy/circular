@@ -80,6 +80,7 @@ priv fn signed_in_user(move caller: Option<circular.lib.core.Caller>) -> circula
     }
     match move verified {
         .User { name } => name,
+        .Persona { .. } => fail SignInRequired {},
     }
 }
 

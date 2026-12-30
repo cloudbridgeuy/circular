@@ -8,6 +8,7 @@ pub struct CallerName {
 @derive(Eq, Show)
 pub enum Caller {
     User { name: CallerName }
+    Persona { kind: PersonaKind, name: PersonaName }
 }
 
 @derive(Copy, Show)

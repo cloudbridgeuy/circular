@@ -51,6 +51,9 @@ pub enum CommentCreateError {
     NumbersExhausted
 }
 
+@derive(Copy, Show)
+pub struct NotCommentAuthor {}
+
 pub const COMMENT_BODY_LIMIT: u64 = 4000
 
 pub fn CommentId.parse(raw: str) -> CommentId fails { CommentIdError } {
@@ -177,5 +180,16 @@ pub fn Comment.edit(
         created_at: comment.created_at,
         updated_at: .Some(updated_at),
         author: comment.author,
+    }
+}
+
+pub fn Comment.require_change_by(comment: Comment, caller: Option<Caller>) -> () fails { NotCommentAuthor } {
+    if caller is .Some(changer) && changer is .Persona { .. } {
+        let .Some(author) = comment.author else {
+            fail NotCommentAuthor {}
+        }
+        if author != changer {
+            fail NotCommentAuthor {}
+        }
     }
 }

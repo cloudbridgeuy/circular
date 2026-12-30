@@ -2798,3 +2798,296 @@ test "51 personas are listed as a page of 50 and a page of 1" {
         assert std.json.encode(reached) == std.json.encode(expected)
     }
 }
+
+priv const SCOUT: str = r#"{"type":"token","client_id":"scout.access","owner":"ana@example.com"}"#
+priv const WRITER: str = r#"{"type":"token","client_id":"writer.access","owner":"ana@example.com"}"#
+priv const SCRIBE: str = r#"{"type":"token","client_id":"scribe.access","owner":"ana@example.com"}"#
+priv const NIGHTLY: str = r#"{"type":"token","client_id":"nightly.access","owner":"ana@example.com"}"#
+
+priv fn token_caller(client_id: str) -> str {
+    "{\"type\":\"token\",\"client_id\":\"$client_id\",\"owner\":\"ana@example.com\"}"
+}
+
+priv fn request_as(caller: str, method: str, params: str) -> str needs { Db } {
+    let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}"
+    respond(std.bytes.of_str(request), std.bytes.of_str(caller)).to_str() ?? ""
+}
+
+priv fn admission_requests(caller: str) -> Vec<str> needs { Db } {
+    let initialize = r#"{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}"#
+    [
+        request_as(caller, "initialize", initialize),
+        request_as(caller, "tools/list", "{}"),
+        call_as(caller, "list_teams", "{}"),
+        call_as(caller, "create_team", r#"{"key":"NEW","name":"Refused"}"#),
+    ]
+}
+
+priv fn access_denied(reply: str) -> bool {
+    reply.contains("\"error\":{") && reply.contains("this service token has no access") && !reply.contains("\"result\"")
+}
+
+priv fn granted(caller: str, name: str, kind: str, permission: str, client_id: str) -> bool needs { Db } fails { std.json.Bad } {
+    !refused(call_as(caller, "register_persona", persona_request(name, kind, permission, client_id)))?
+}
+
+priv layer Db.Unreadable: Db needs { Db } {
+    fn run(statement: str, params: [str]) -> Vec<Vec<str>> fails { StorageError } {
+        if statement.contains("FROM personas") {
+            fail StorageError.Failed
+        }
+        Db.run(statement, params)?
+    }
+}
+
+test "a service token without an active persona granted by the current owner is refused on every request" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        for reply in admission_requests(token_caller("scout.access")) {
+            assert access_denied(reply)
+        }
+        assert std.json.encode(listed_teams()?) == "[]"
+        assert created("BLD", "Builders")?
+        assert granted(ANA, "Scout", "agent", "read-write", "scout.access")?
+        assert granted(ANA, "Gone", "agent", "read-write", "gone.access")?
+        assert granted(BEN, "Former", "system", "read-write", "former.access")?
+        assert !refused(call_as(ANA, "revoke_persona", r#"{"name":"Gone"}"#))?
+        let unregistered = admission_requests(token_caller("stranger.access"))
+        for client_id in ["stranger.access", "gone.access", "former.access", "Scout.access"] {
+            let replies = admission_requests(token_caller(client_id))
+            for index in 0..replies.len() {
+                assert access_denied(replies[index])
+                assert replies[index] == unregistered[index]
+            }
+        }
+        assert std.json.encode(listed_teams()?) == r#"[{"key":"BLD","name":"Builders"}]"#
+        for reply in admission_requests(SCOUT) {
+            assert reply.contains("\"result\"")
+            assert !reply.contains("\"error\":{")
+        }
+        assert std.json.encode(listed_teams()?) == r#"[{"key":"BLD","name":"Builders"},{"key":"NEW","name":"Refused"}]"#
+        for caller in [
+            r#"{"type":"token","client_id":"scout.access"}"#,
+            r#"{"type":"token","owner":"ana@example.com"}"#,
+            r#"{"type":"token","client_id":"   ","owner":"ana@example.com"}"#,
+            r#"{"type":"token","client_id":"scout.access","owner":" "}"#,
+        ] {
+            let reply = call_as(caller, "create_team", r#"{"key":"BAD","name":"Malformed"}"#)
+            assert reply.contains("the verified caller is malformed")
+        }
+        provide { Db.Unreadable } {
+            let reply = call_as(SCOUT, "create_team", r#"{"key":"ERR","name":"Unreadable"}"#)
+            assert reply.contains("\"error\":{")
+            assert !reply.contains("\"result\"")
+        }
+        assert std.json.encode(listed_teams()?) == r#"[{"key":"BLD","name":"Builders"},{"key":"NEW","name":"Refused"}]"#
+    }
+}
+
+priv const READ_TOOLS: str = r#"["list_teams","get_team","get_ticket","list_tickets","get_project","list_projects","list_ticket_types","get_document","list_documents","list_comments","list_blockers","completion_graph","list_attachments","get_attachment"]"#
+
+@derive(std.Json)
+priv struct ToolHints {
+    @std.Json(rename: "readOnlyHint")
+    read_only_hint: Option<bool>
+}
+
+@derive(std.Json)
+priv struct ListedTool {
+    name: str
+    annotations: Option<ToolHints>
+}
+
+priv fn listed_tools() -> Vec<ListedTool> needs { Db } fails { std.json.Bad } {
+    let reply = std.bytes.of_str(request_as("", "tools/list", "{}"))
+    std.json.Cursor.new(reply).field("result")?.field("tools")?.decode<Vec<ListedTool>>()?
+}
+
+priv fn read_names() -> Vec<str> fails { std.json.Bad } {
+    std.json.decode<Vec<str>>(READ_TOOLS)?
+}
+
+priv fn valid_arguments(tool: str) -> str {
+    let sha256 = repeated("ab", 32)
+    match tool {
+        "create_team" => r#"{"key":"NEW","name":"New"}"#,
+        "list_teams" | "list_projects" | "list_ticket_types" | "list_tickets" | "list_personas" => "{}",
+        "get_team" => r#"{"key":"BLD"}"#,
+        "update_team" => r#"{"key":"BLD","name":"Changed"}"#,
+        "create_ticket" => r#"{"team":"BLD","title":"Another"}"#,
+        "get_ticket" => r#"{"number":"BLD-1"}"#,
+        "update_ticket" => r#"{"number":"BLD-1","title":"Changed"}"#,
+        "create_project" => r#"{"key":"new","name":"New"}"#,
+        "get_project" => r#"{"key":"site"}"#,
+        "update_project" => r#"{"key":"site","name":"Changed"}"#,
+        "create_ticket_type" => r#"{"name":"Added"}"#,
+        "rename_ticket_type" => r#"{"name":"Chore","new_name":"Errand"}"#,
+        "delete_ticket_type" => r#"{"name":"Chore"}"#,
+        "create_document" => r#"{"title":"Another","project":"site"}"#,
+        "get_document" | "delete_document" => r#"{"id":"DOC-1"}"#,
+        "update_document" => r#"{"id":"DOC-1","title":"Changed"}"#,
+        "list_documents" => r#"{"project":"site"}"#,
+        "add_comment" => r#"{"ticket":"BLD-1","body":"Another"}"#,
+        "edit_comment" => r#"{"id":"CMT-1","body":"Changed"}"#,
+        "delete_comment" => r#"{"id":"CMT-1"}"#,
+        "list_comments" | "list_blockers" | "completion_graph" | "list_attachments" => r#"{"ticket":"BLD-1"}"#,
+        "add_blocker" => r#"{"ticket":"BLD-2","blocker":"BLD-3"}"#,
+        "remove_blocker" => r#"{"ticket":"BLD-1","blocker":"BLD-2"}"#,
+        "attach_file" => "{\"ticket\":\"BLD-1\",\"filename\":\"more.txt\",\"size\":1,\"sha256\":\"$sha256\"}",
+        "get_attachment" | "delete_attachment" => r#"{"id":"ATT-1"}"#,
+        "register_persona" => r#"{"name":"Intruder","type":"agent","permission":"read-write","client_id":"intruder.access"}"#,
+        "revoke_persona" => r#"{"name":"Scout"}"#,
+        _ => "{}",
+    }
+}
+
+priv fn stored_data() -> str needs { Db } {
+    let snapshot = ""
+    for name in ["list_teams", "list_projects", "list_ticket_types", "list_tickets", "get_ticket", "list_documents", "get_document", "list_comments", "list_blockers", "list_attachments", "list_personas"] {
+        snapshot.push(call_as(ANA, name, valid_arguments(name)))
+    }
+    snapshot
+}
+
+test "a read-only persona may use exactly the fourteen read tools and changes nothing" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        for title in ["One", "Two", "Three"] {
+            assert !refused(call("create_ticket", "{\"team\":\"BLD\",\"title\":\"$title\"}"))?
+        }
+        assert !refused(call("create_project", r#"{"key":"site","name":"Site"}"#))?
+        assert !refused(call("create_ticket_type", r#"{"name":"Chore"}"#))?
+        assert !refused(call("create_document", r#"{"title":"Plan","project":"site"}"#))?
+        assert !refused(call("add_comment", comment_addition("BLD-1", "Note")))?
+        assert !refused(call("add_blocker", link("BLD-1", "BLD-2")))?
+        assert !refused(call("attach_file", valid_arguments("attach_file")))?
+        assert granted(ANA, "Scout", "agent", "read-only", "scout.access")?
+        let names = [tool.name.clone() for tool in listed_tools()?]
+        assert names.len() == 36
+        let reads = read_names()?
+        assert reads.len() == 14
+        for name in reads {
+            assert names.contains(name)
+        }
+        let before = stored_data()
+        for name in names {
+            let reply = call_as(SCOUT, name, valid_arguments(name))
+            assert reply.contains("\"result\"")
+            if reads.contains(name) {
+                assert !refused(reply)?
+                assert !reply.contains("read-only")
+            } else if name == "register_persona" || name == "list_personas" || name == "revoke_persona" {
+                assert refused(reply)?
+                assert reply.contains("read-only") || reply.contains("only a signed-in user")
+            } else {
+                assert refused(reply)?
+                assert reply.contains("read-only")
+            }
+        }
+        assert stored_data() == before
+    }
+}
+
+test "a read-write persona changes data but never manages personas" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert granted(ANA, "Writer", "system", "read-write", "writer.access")?
+        let ticket = call_as(WRITER, "create_ticket", r#"{"team":"BLD","title":"Written"}"#)
+        assert ticket.contains("\"result\"")
+        assert !refused(ticket)?
+        let personas = call_as(ANA, "list_personas", "{}")
+        for attempt in [
+            ("register_persona", persona_request("Intruder", "agent", "read-write", "intruder.access")),
+            ("list_personas", "{}"),
+            ("revoke_persona", r#"{"name":"Writer"}"#),
+        ] {
+            let reply = call_as(WRITER, attempt.0, attempt.1)
+            assert refused(reply)?
+            assert reply.contains("only a signed-in user can manage personas")
+            assert !reply.contains("writer.access")
+        }
+        assert call_as(ANA, "list_personas", "{}") == personas
+    }
+}
+
+test "a persona changes only its own comments while the user can change any" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert opened("BLD")? == "BLD-1"
+        assert granted(ANA, "ScRibe", "agent", "read-write", "scribe.access")?
+        assert granted(ANA, "Nightly", "system", "read-write", "nightly.access")?
+        assert !refused(call_as(ANA, "add_comment", comment_addition("BLD-1", "From the owner")))?
+        assert !refused(call("add_comment", comment_addition("BLD-1", "Without author")))?
+        let by_agent = r#""author":{"type":"agent","name":"ScRibe"}"#
+        let by_system = r#""author":{"type":"system","name":"Nightly"}"#
+        let agent = call_as(SCRIBE, "add_comment", comment_addition("BLD-1", "From the agent"))
+        assert agent.contains(by_agent)
+        let system = call_as(NIGHTLY, "add_comment", comment_addition("BLD-1", "From the system"))
+        assert system.contains(by_system)
+        for own in [(SCRIBE, "CMT-3", by_agent.clone()), (NIGHTLY, "CMT-4", by_system.clone())] {
+            let edited = call_as(own.0, "edit_comment", comment_edit(own.1, "Edited by itself"))
+            assert !refused(edited)?
+            assert edited.contains(own.2)
+        }
+        let before = comment_rows("BLD-1")?
+        for attempt in [(SCRIBE, "CMT-1"), (SCRIBE, "CMT-2"), (SCRIBE, "CMT-4"), (NIGHTLY, "CMT-1"), (NIGHTLY, "CMT-2"), (NIGHTLY, "CMT-3")] {
+            let edited = call_as(attempt.0, "edit_comment", comment_edit(attempt.1, "Taken over"))
+            assert refused(edited)?
+            assert edited.contains("only its own comments")
+            let deleted = call_as(attempt.0, "delete_comment", "{\"id\":\"${attempt.1}\"}")
+            assert refused(deleted)?
+            assert deleted.contains("only its own comments")
+        }
+        assert comment_rows("BLD-1")? == before
+        let by_owner = call_as(ANA, "edit_comment", comment_edit("CMT-3", "Edited by the owner"))
+        assert !refused(by_owner)?
+        assert by_owner.contains(by_agent)
+        let by_bypass = call("edit_comment", comment_edit("CMT-4", "Edited locally"))
+        assert !refused(by_bypass)?
+        assert by_bypass.contains(by_system)
+        assert !refused(call_as(NIGHTLY, "delete_comment", r#"{"id":"CMT-4"}"#))?
+        assert !refused(call_as(ANA, "revoke_persona", r#"{"name":"ScRibe"}"#))?
+        let listed = call_as(ANA, "list_comments", r#"{"ticket":"BLD-1"}"#)
+        assert listed.contains(by_agent)
+        assert listed.contains("Edited by the owner")
+        assert !refused(call("delete_comment", r#"{"id":"CMT-3"}"#))?
+    }
+}
+
+test "the tool list labels exactly the fourteen read tools as read-only" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        let labelled: Vec<str> = []
+        for tool in listed_tools()? {
+            if tool.annotations is .Some(hints) && (hints.read_only_hint ?? false) {
+                labelled.push(tool.name.clone())
+            }
+        }
+        assert std.json.encode(labelled) == std.json.encode(read_names()?)
+    }
+}
+
+test "a reused Client ID gets the new persona and never the revoked one" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert opened("BLD")? == "BLD-1"
+        assert granted(ANA, "Earlier", "agent", "read-write", "scout.access")?
+        assert !refused(call_as(ANA, "revoke_persona", r#"{"name":"Earlier"}"#))?
+        assert granted(ANA, "Later", "system", "read-only", "scout.access")?
+        let read = call_as(SCOUT, "list_tickets", "{}")
+        assert read.contains("\"result\"")
+        assert !refused(read)?
+        let before = call("list_tickets", "{}")
+        let written = call_as(SCOUT, "create_ticket", r#"{"team":"BLD","title":"Refused"}"#)
+        assert written.contains("\"result\"")
+        assert refused(written)?
+        assert written.contains("read-only")
+        assert call("list_tickets", "{}") == before
+
+        assert granted(ANA, "Former", "system", "read-only", "writer.access")?
+        assert !refused(call_as(ANA, "revoke_persona", r#"{"name":"Former"}"#))?
+        assert granted(ANA, "Current", "agent", "read-write", "writer.access")?
+        let comment = call_as(WRITER, "add_comment", comment_addition("BLD-1", "From the new persona"))
+        assert comment.contains("\"result\"")
+        assert !refused(comment)?
+        assert comment.contains(r#""author":{"type":"agent","name":"Current"}"#)
+    }
+}

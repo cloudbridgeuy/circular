@@ -71,6 +71,9 @@ pub enum PersonaError {
     AlreadyRevoked { name: PersonaName }
 }
 
+@derive(Copy, Show)
+pub struct NotAdmitted {}
+
 pub const PERSONA_NAME_LIMIT: u64 = 100
 pub const CLIENT_ID_LIMIT: u64 = 128
 
@@ -198,6 +201,19 @@ pub fn Persona.revoke(move persona: Persona, move at: CommentTimestamp) -> Perso
         granted_at: persona.granted_at,
         status: .Revoked { at },
     }
+}
+
+pub fn Persona.admit(personas: [Persona], client_id: ClientId, owner: CallerName) -> Persona fails { NotAdmitted } {
+    for persona in personas {
+        if persona.status is .Active && persona.client_id == client_id && persona.granted_by == owner {
+            return persona.clone()
+        }
+    }
+    fail NotAdmitted {}
+}
+
+pub fn Persona.to_caller(persona: Persona) -> Caller {
+    .Persona { kind: persona.kind, name: persona.name.clone() }
 }
 
 pub fn Persona.name(persona: Persona) -> PersonaName {

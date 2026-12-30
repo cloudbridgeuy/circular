@@ -38,8 +38,8 @@ const team = 'example.cloudflareaccess.com';
 const audience = 'circular-audience';
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 
-async function token() {
-  const payload = { iss: `https://${team}`, aud: [audience], email: 'Owner@Example.com', exp: Math.floor(Date.now() / 1000) + 300 };
+async function token(identity = { email: 'Owner@Example.com' }) {
+  const payload = { iss: `https://${team}`, aud: [audience], ...identity, exp: Math.floor(Date.now() / 1000) + 300 };
   const data = `${encode({ alg: 'RS256', kid: 'key', typ: 'JWT' })}.${encode(payload)}`;
   const signature = await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5', keys.privateKey, new TextEncoder().encode(data));
   return `${data}.${Buffer.from(signature).toString('base64url')}`;
@@ -102,4 +102,36 @@ test('a signed login is recorded as the comment author whatever identity the cli
   const { comments } = await succeed('list_comments', { ticket: 'BLD-1' });
   assert.deepEqual(comments.map(comment => comment.body), ['Signed']);
   assert.deepEqual(comments[0].author, { type: 'user', name: 'owner@example.com' });
+});
+
+test('a registered service token comments as its persona until the owner revokes it', async context => {
+  context.mock.method(globalThis, 'fetch', async () => Response.json({ keys: [jwk] }));
+  const env = setup();
+  const owner = await token();
+  const service = await token({ common_name: 'scribe.access', sub: '' });
+  const send = async (jwt, name, args) => {
+    const response = await worker.fetch(new Request('https://service.example/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-access-jwt-assertion': jwt },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    }), env);
+    assert.equal(response.status, 200, name);
+    return response.json();
+  };
+  const succeed = async (jwt, name, args) => {
+    const reply = await send(jwt, name, args);
+    assert.equal(reply.result?.isError ?? false, false, `${name}: ${JSON.stringify(reply).slice(0, 300)}`);
+    return reply.result.structuredContent;
+  };
+  await succeed(owner, 'create_team', { key: 'BLD', name: 'Builders' });
+  await succeed(owner, 'create_ticket', { team: 'BLD', title: 'Sign' });
+  await succeed(owner, 'register_persona', { name: 'Scribe', type: 'agent', permission: 'read-write', client_id: 'scribe.access' });
+  const added = await succeed(service, 'add_comment', { ticket: 'BLD-1', body: 'From the persona' });
+  assert.deepEqual(added.author, { type: 'agent', name: 'Scribe' });
+  await succeed(owner, 'revoke_persona', { name: 'Scribe' });
+  const refused = await send(service, 'add_comment', { ticket: 'BLD-1', body: 'After revocation' });
+  assert.equal(refused.result, undefined);
+  assert.equal(refused.error?.message, 'this service token has no access');
+  const { comments } = await succeed(owner, 'list_comments', { ticket: 'BLD-1' });
+  assert.deepEqual(comments.map(comment => comment.body), ['From the persona']);
 });

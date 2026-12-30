@@ -7,6 +7,15 @@ function decodePart(part) {
   return Uint8Array.from(binary, char => char.charCodeAt(0));
 }
 
+function identify({ email, common_name: clientId }, ownerEmail) {
+  const present = claim => claim !== undefined && claim !== "";
+  if (present(email) === present(clientId)) return null;
+  if (present(clientId)) {
+    return typeof clientId === "string" && clientId.trim() ? { type: "token", client_id: clientId, owner: ownerEmail } : null;
+  }
+  return typeof email === "string" && email.trim().toLowerCase() === ownerEmail ? { type: "user", name: ownerEmail } : null;
+}
+
 async function verifyAccess(request, env) {
   try {
     const hostname = new URL(request.url).hostname;
@@ -28,7 +37,8 @@ async function verifyAccess(request, env) {
     if (!header || header.alg !== "RS256") return null;
     if (typeof header.kid !== "string" || !header.kid.trim()) return null;
     if (!claims || claims.iss !== `https://${team}`) return null;
-    if (typeof claims.email !== "string" || claims.email.trim().toLowerCase() !== ownerEmail) return null;
+    const identity = identify(claims, ownerEmail);
+    if (!identity) return null;
     const audiences = typeof claims.aud === "string" ? [claims.aud] : claims.aud;
     if (!Array.isArray(audiences) || !audiences.every(value => typeof value === "string")) return null;
     if (!audiences.includes(audience)) return null;
@@ -54,7 +64,7 @@ async function verifyAccess(request, env) {
     const verified = await crypto.subtle.verify(
       "RSASSA-PKCS1-v1_5", publicKey, signature, new TextEncoder().encode(`${parts[0]}.${parts[1]}`)
     );
-    return verified ? claims.email.trim().toLowerCase() : null;
+    return verified ? encodeURIComponent(JSON.stringify(identity)) : null;
   } catch {
     return null;
   }
@@ -67,14 +77,14 @@ export default {
     if (isRead && pathname !== "/mcp" && !pathname.startsWith("/mcp/") && env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
-    const email = await verifyAccess(request, env);
-    if (email === null) return new Response(null, { status: 403 });
+    const caller = await verifyAccess(request, env);
+    if (caller === null) return new Response(null, { status: 403 });
     if (pathname !== "/mcp") return new Response(null, { status: 404 });
     const origin = request.headers.get("origin");
     if (origin && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return new Response(null, { status: 403 });
     const headers = new Headers(request.headers);
     headers.delete(CALLER_HEADER);
-    if (email) headers.set(CALLER_HEADER, encodeURIComponent(JSON.stringify({ type: "user", name: email })));
+    if (caller) headers.set(CALLER_HEADER, caller);
     return env.CIRCULAR.get(env.CIRCULAR.idFromName("default")).fetch(new Request(request, { headers }));
   },
 };

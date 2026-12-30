@@ -57,8 +57,8 @@ priv fn run_comment_tool(call: mcp.Tool.Call, move caller: Option<circular.lib.c
     try {
         match call.name {
             "add_comment" => add_comment(call, move caller)?,
-            "edit_comment" => edit_comment(call)?,
-            "delete_comment" => delete_comment(call)?,
+            "edit_comment" => edit_comment(call, move caller)?,
+            "delete_comment" => delete_comment(call, move caller)?,
             _ => list_comments(call)?,
         }
     } catch {
@@ -69,6 +69,7 @@ priv fn run_comment_tool(call: mcp.Tool.Call, move caller: Option<circular.lib.c
         circular.lib.core.CommentTicketError.Unknown { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} does not exist"),
         circular.lib.core.CommentCreateError.NumbersExhausted => refusal("there are no comment IDs left"),
         circular.lib.core.TicketNumberError.Malformed => refusal("a ticket number looks like BLD-1"),
+        circular.lib.core.NotCommentAuthor { .. } => refusal("a persona may change only its own comments"),
         UnknownComment { id } => refusal("comment ${circular.lib.core.CommentId.to_str(id)} does not exist"),
         InvalidCommentAfter { .. } => refusal("list_comments: after must be the after value of a previous reply"),
         StorageError.Failed => refusal("storage failed"),
@@ -110,7 +111,8 @@ priv fn add_comment(call: mcp.Tool.Call, move author: Option<circular.lib.core.C
     mcp.Tool.Result.structured(record)?
 }
 
-priv fn edit_comment(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn edit_comment(call: mcp.Tool.Call, move caller: Option<circular.lib.core.Caller>) -> mcp.Tool.Result needs { Db } fails {
+    circular.lib.core.NotCommentAuthor,
     std.json.Bad,
     circular.lib.core.CommentIdError,
     circular.lib.core.CommentBodyError,
@@ -123,6 +125,7 @@ priv fn edit_comment(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails 
     let body = circular.lib.core.CommentBody.parse(arguments.body)?
     ensure_comment_schema()?
     let stored = stored_comment(move id)?
+    circular.lib.core.Comment.require_change_by(stored, caller)?
     let updated_at = current_timestamp()?
     let comment = circular.lib.core.Comment.edit(move stored, move body, move updated_at)
     let record = comment_record(comment)
@@ -133,7 +136,8 @@ priv fn edit_comment(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails 
     mcp.Tool.Result.structured(record)?
 }
 
-priv fn delete_comment(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn delete_comment(call: mcp.Tool.Call, move caller: Option<circular.lib.core.Caller>) -> mcp.Tool.Result needs { Db } fails {
+    circular.lib.core.NotCommentAuthor,
     std.json.Bad,
     circular.lib.core.CommentIdError,
     UnknownComment,
@@ -144,6 +148,7 @@ priv fn delete_comment(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fail
     let id = circular.lib.core.CommentId.parse(arguments.id)?
     ensure_comment_schema()?
     let comment = stored_comment(move id)?
+    circular.lib.core.Comment.require_change_by(comment, caller)?
     let _ = Db.run("DELETE FROM comments WHERE seq = CAST(? AS INTEGER)", ["${circular.lib.core.CommentId.seq(comment.id)}"])?
     mcp.Tool.Result.structured(CommentReference { id: circular.lib.core.CommentId.to_str(comment.id) })?
 }
@@ -204,6 +209,10 @@ priv fn comment_record(comment: circular.lib.core.Comment) -> CommentRecord {
 priv fn caller_record(caller: circular.lib.core.Caller) -> CallerRecord {
     match caller {
         .User { name } => CallerRecord { kind: "user", name: circular.lib.core.CallerName.as_str(name).to_owned() },
+        .Persona { kind, name } => CallerRecord {
+            kind: circular.lib.core.PersonaKind.as_str(kind),
+            name: circular.lib.core.PersonaName.as_str(name).to_owned(),
+        },
     }
 }
 
@@ -285,10 +294,17 @@ priv fn stored_author(kind: str, name: str) -> Option<circular.lib.core.Caller> 
     if kind.is_empty() && name.is_empty() {
         return .None
     }
-    if kind != "user" {
-        fail StorageError.Unreadable
-    }
-    try { .Some(.User { name: circular.lib.core.CallerName.parse(name)? }) } catch {
+    try {
+        if kind == "user" {
+            .Some(.User { name: circular.lib.core.CallerName.parse(name)? })
+        } else {
+            .Some(.Persona { kind: circular.lib.core.PersonaKind.parse(kind)?, name: circular.lib.core.PersonaName.parse(name)? })
+        }
+    } catch {
+        circular.lib.core.PersonaKindError.Unknown => fail StorageError.Unreadable,
+        circular.lib.core.PersonaNameError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.PersonaNameError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.PersonaNameError.ContainsNul => fail StorageError.Unreadable,
         circular.lib.core.CallerNameError.Blank => fail StorageError.Unreadable,
         circular.lib.core.CallerNameError.TooLong => fail StorageError.Unreadable,
         circular.lib.core.CallerNameError.ContainsNul => fail StorageError.Unreadable,
