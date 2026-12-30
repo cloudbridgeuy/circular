@@ -16,6 +16,8 @@ are public. The author’s instance is private. Run your own instance locally or
 - Read the completion graph to find work that is ready. It lists each prerequisite once,
   before the work that depends on it. Circular refuses to mark a ticket Done while required work is open.
 - Keep Markdown documents on projects or tickets, comment on tickets and attach files.
+  Each new comment shows who wrote it, taken from the verified login, such as `you@example.com`.
+  Comments made under the local login bypass have no author.
 
 ## All 33 MCP tools
 

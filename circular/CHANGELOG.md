@@ -4,6 +4,13 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-30
+
+### Added
+
+- Show who wrote each comment (`CBUY-16`): the replies of `add_comment`, `list_comments` and `edit_comment` carry `"author": {"type": "user", "name": "<login email>"}` for every new comment. The name is the verified login email, trimmed and in lower case. No tool option can set it. Editing a comment keeps its original author. Comments written before 1.5.0, and comments made under the local login bypass, have no `author` field. A malformed identity refuses the request with `the verified caller is malformed` and writes nothing. There are still 33 tools, with no new tool options.
+- Storage: the `comments` SQLite table gains the `author_type` and `author_name` columns. The upgrade is automatic, and existing comments are kept.
+
 ## [1.4.0] - 2026-12-30
 
 ### Added

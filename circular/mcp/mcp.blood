@@ -229,7 +229,7 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
             ],
         },
     )?
-    mcp.Session.new(mcp.Session.Config.new("circular", "1.4.0"), move catalog)?
+    mcp.Session.new(mcp.Session.Config.new("circular", "1.5.0"), move catalog)?
 }
 
 priv fn opens_session(request: [u8]) -> bool {
