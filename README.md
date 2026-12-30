@@ -72,7 +72,8 @@ npx wrangler deploy \
 ## Connect an MCP client
 
 Point your OAuth-capable MCP client at `https://circular.example.com/mcp` on your domain.
-For example, if you use the mcptools gateway, add this to `~/.config/mcptools/config.toml`.
+For example, if you use the [mcptools](https://github.com/cloudbridgeuy/mcptools)
+[gateway](https://mcptools.cloudbridge.uy/docs/gateway), add this to `~/.config/mcptools/config.toml`.
 
 ```toml
 [[gateway.upstreams]]
