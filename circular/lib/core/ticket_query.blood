@@ -1,0 +1,31 @@
+namespace circular.lib.core
+
+pub struct TicketQuery {
+    priv words: Vec<str>
+}
+
+@derive(Copy, Show)
+pub enum TicketQueryError {
+    Blank
+    TooLong
+    TooManyWords
+}
+
+pub fn TicketQuery.parse(raw: str) -> TicketQuery fails { TicketQueryError } {
+    let text = raw.trim()
+    if text.is_empty() {
+        fail TicketQueryError.Blank
+    }
+    if code_points(text) > 200 {
+        fail TicketQueryError.TooLong
+    }
+    let words = text.split_whitespace()
+    if words.len() > 8 {
+        fail TicketQueryError.TooManyWords
+    }
+    TicketQuery { words }
+}
+
+pub fn TicketQuery.words(query: TicketQuery) -> Vec<str> {
+    query.words.clone()
+}

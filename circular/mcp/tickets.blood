@@ -65,7 +65,10 @@ priv struct TicketFilter {
     due_after: Option<str>
     sort: Option<str>
     parent: Option<str>
+    query: Option<str>
 }
+
+priv const WORD_MATCH: str = " AND (instr(LOWER(title), LOWER(?)) > 0 OR instr(LOWER(description), LOWER(?)) > 0 OR EXISTS (SELECT 1 FROM comments WHERE comments.ticket = tickets.number AND instr(LOWER(body), LOWER(?)) > 0))"
 
 @derive(std.Json)
 priv struct TicketSummary {
@@ -127,6 +130,9 @@ priv fn run_ticket_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
         }
     } catch {
         circular.lib.core.TeamKeyError.NotTwoToFiveLetters => refusal("a team key is 2 to 5 letters"),
+        circular.lib.core.TicketQueryError.Blank => refusal("a search query must not be blank"),
+        circular.lib.core.TicketQueryError.TooLong => refusal("a search query has at most 200 characters"),
+        circular.lib.core.TicketQueryError.TooManyWords => refusal("a search query has at most 8 words"),
         circular.lib.core.TicketTitleError.Blank => refusal("a ticket title must not be blank"),
         circular.lib.core.TicketTitleError.TooLong => refusal("a ticket title has at most 200 characters"),
         circular.lib.core.TicketDescriptionError.TooLong => refusal("a ticket description has at most 10000 characters"),
@@ -158,7 +164,7 @@ priv fn run_ticket_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
         StorageError.Unreadable => refusal("the stored data is unreadable"),
         std.json.Bad { .. } => refusal(
             if call.name == "list_tickets" {
-                "list_tickets: team, status, project, ticket_type, priority, due_before, due_after, sort, parent and after must be strings"
+                "list_tickets: team, status, project, ticket_type, priority, due_before, due_after, sort, parent, after and query must be strings"
             } else {
                 "create_ticket needs a string team and a string title, get_ticket needs a string number, update_ticket needs a string number and string changes, and a score is an integer"
             },
@@ -440,6 +446,7 @@ priv fn list_tickets(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails 
     circular.lib.core.DueDateError,
     circular.lib.core.TicketNumberError,
     circular.lib.core.ParentError,
+    circular.lib.core.TicketQueryError,
     InvalidTicketAfter,
     InvalidTicketSort,
     StorageError,
@@ -493,6 +500,11 @@ priv fn list_tickets(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails 
     }
     let sort: TicketSort = if arguments.sort is .Some(raw) { ticket_sort(raw)? } else { .Number }
     let rank = sort_rank(sort)
+    let words: Vec<str> = if arguments.query is .Some(raw) {
+        circular.lib.core.TicketQuery.words(circular.lib.core.TicketQuery.parse(raw)?)
+    } else {
+        []
+    }
     ensure_ticket_schema()?
     let parent_number: str = ""
     if parent is .Some(number) {
@@ -511,31 +523,42 @@ priv fn list_tickets(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails 
             after_rank = stored_rank(rank.clone(), circular.lib.core.TicketNumber.to_str(number))?
         }
     }
+    let search = ""
+    let params: Vec<str> = [
+        after_rank.clone(),
+        after_rank,
+        after_team.clone(),
+        after_team,
+        "$after_sequence",
+        team.clone(),
+        team,
+        status.clone(),
+        status,
+        project.clone(),
+        project,
+        type_key.clone(),
+        type_key,
+        priority.clone(),
+        priority,
+        due_before.clone(),
+        due_before,
+        due_after.clone(),
+        due_after,
+        parent_number.clone(),
+        parent_number,
+    ]
+    if !words.is_empty() {
+        ensure_comment_schema()?
+    }
+    for word in words {
+        search.push(WORD_MATCH)
+        for _ in 0..3 {
+            params.push(word.clone())
+        }
+    }
     let rows = Db.run(
-        "SELECT number, title, status, project, ticket_type, priority, due_date, score, parent FROM tickets WHERE ($rank > ? OR ($rank = ? AND (team > ? OR (team = ? AND seq > CAST(? AS INTEGER))))) AND (? = '' OR team = ?) AND (? = '' OR status = ?) AND (? = '' OR project = ?) AND (? = '' OR LOWER(ticket_type) = ?) AND (? = '' OR priority = ?) AND (? = '' OR (due_date <> '' AND due_date <= ?)) AND (? = '' OR (due_date <> '' AND due_date >= ?)) AND (? = '' OR parent = ?) ORDER BY $rank ASC, team ASC, seq ASC LIMIT ${PAGE_SIZE + 1}",
-        [
-            after_rank.clone(),
-            after_rank,
-            after_team.clone(),
-            after_team,
-            "$after_sequence",
-            team.clone(),
-            team,
-            status.clone(),
-            status,
-            project.clone(),
-            project,
-            type_key.clone(),
-            type_key,
-            priority.clone(),
-            priority,
-            due_before.clone(),
-            due_before,
-            due_after.clone(),
-            due_after,
-            parent_number.clone(),
-            parent_number,
-        ],
+        "SELECT number, title, status, project, ticket_type, priority, due_date, score, parent FROM tickets WHERE ($rank > ? OR ($rank = ? AND (team > ? OR (team = ? AND seq > CAST(? AS INTEGER))))) AND (? = '' OR team = ?) AND (? = '' OR status = ?) AND (? = '' OR project = ?) AND (? = '' OR LOWER(ticket_type) = ?) AND (? = '' OR priority = ?) AND (? = '' OR (due_date <> '' AND due_date <= ?)) AND (? = '' OR (due_date <> '' AND due_date >= ?)) AND (? = '' OR parent = ?)$search ORDER BY $rank ASC, team ASC, seq ASC LIMIT ${PAGE_SIZE + 1}",
+        params,
     )?
     let tickets: Vec<TicketSummary> = []
     for row in rows {

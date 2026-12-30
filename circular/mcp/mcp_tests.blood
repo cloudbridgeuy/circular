@@ -2184,3 +2184,91 @@ test "a blank or too long name or an unknown key is refused and no team changes"
         assert std.json.encode(listed_teams()?) == r#"[{"key":"BLD","name":"Builders"}]"#
     }
 }
+
+test "a search finds tickets that have every word in their title, description or comments" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        for ticket in [
+            r#"{"team":"BLD","title":"Fix Login page","description":"The roof LEAKS badly."}"#,
+            r#"{"team":"BLD","title":"Fix Login page","description":"The roof leaks."}"#,
+            r#"{"team":"BLD","title":"Clean up"}"#,
+            r#"{"team":"BLD","title":"Load is 100% done"}"#,
+            r#"{"team":"BLD","title":"Rename user_id"}"#,
+            r#"{"team":"BLD","title":"Load is 100 done"}"#,
+            r#"{"team":"BLD","title":"Rename userXid"}"#,
+        ] {
+            assert !refused(call("create_ticket", ticket))?
+        }
+        assert !refused(call("add_comment", comment_addition("BLD-1", "The Gutter is broken")))?
+        assert !refused(call("add_comment", comment_addition("BLD-1", "Paint is peeling")))?
+        assert !refused(call("add_comment", comment_addition("BLD-3", "gutter")))?
+        assert listed_numbers(r#"{"query":"PEELING log leaks gutter fix"}"#)? == r#"["BLD-1"]"#
+        assert listed_numbers(r#"{"query":"\t leaks \n gutter "}"#)? == r#"["BLD-1"]"#
+        assert listed_numbers(r#"{"query":"log leak"}"#)? == r#"["BLD-1","BLD-2"]"#
+        assert listed_numbers(r#"{"query":"gutter"}"#)? == r#"["BLD-1","BLD-3"]"#
+        assert listed_numbers(r#"{"query":"100%"}"#)? == r#"["BLD-4"]"#
+        assert listed_numbers(r#"{"query":"%"}"#)? == r#"["BLD-4"]"#
+        assert listed_numbers(r#"{"query":"user_id"}"#)? == r#"["BLD-5"]"#
+        assert listed_numbers(r#"{"query":"_"}"#)? == r#"["BLD-5"]"#
+        assert listed_numbers(r#"{"query":"leaks chimney"}"#)? == "[]"
+    }
+}
+
+test "a search combines with every filter, with sort and with paging over more than one page" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert created("OPS", "Operators")?
+        assert started_project("roof")?
+        assert !refused(added_type("Repair"))?
+        for team in ["BLD", "OPS"] {
+            let pairs: u64 = if team == "BLD" { 55 } else { 1 }
+            for _ in 0..pairs {
+                assert !refused(detailed_ticket(team, r#""description":"The roof leaks.""#))?
+                assert !refused(detailed_ticket(team, r#""description":"Paint the door.""#))?
+            }
+        }
+        for number in ["BLD-3", "BLD-4"] {
+            assert !refused(change_ticket(number, r#""status":"Done""#))?
+        }
+        for number in ["BLD-5", "BLD-6"] {
+            assert !refused(change_ticket(number, r#""project":"roof","ticket_type":"Repair","due_date":"2027-01-15","parent":"BLD-1""#))?
+        }
+        assert !refused(change_ticket("BLD-107", r#""priority":"High""#))?
+        assert !refused(change_ticket("BLD-109", r#""priority":"Urgent""#))?
+        assert !refused(change_ticket("BLD-2", r#""priority":"Urgent""#))?
+        let matching: Vec<str> = ["BLD-${pair * 2 + 1}" for pair in 0..55]
+        matching.push("OPS-1")
+        assert paged_numbers(r#""query":"LEAK roof""#, 56)? == std.json.encode(matching)
+        let ranked: Vec<str> = ["BLD-109", "BLD-107"]
+        for pair in 0..53 {
+            ranked.push("BLD-${pair * 2 + 1}")
+        }
+        ranked.push("OPS-1")
+        assert paged_numbers(r#""query":"roof","sort":"priority""#, 56)? == std.json.encode(ranked)
+        assert listed_numbers(r#"{"query":"roof","team":"OPS"}"#)? == r#"["OPS-1"]"#
+        assert listed_numbers(r#"{"query":"roof","status":"Done"}"#)? == r#"["BLD-3"]"#
+        assert listed_numbers(r#"{"query":"roof","priority":"Urgent"}"#)? == r#"["BLD-109"]"#
+        for filter in [r#""project":"roof""#, r#""ticket_type":"Repair""#, r#""due_before":"2027-01-31""#, r#""due_after":"2027-01-01""#, r#""parent":"BLD-1""#] {
+            assert listed_numbers("{\"query\":\"roof\",$filter}")? == r#"["BLD-5"]"#
+        }
+    }
+}
+
+test "a blank, too long or too wordy search is refused and the limits themselves are accepted" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        let longest = repeated("x", 200)
+        let widest = repeated("𝔅", 200)
+        assert !refused(detailed_ticket("BLD", "\"description\":\"a b c d e f g h $longest $widest\""))?
+        for query in ["", r#"  \t \n "#] {
+            assert refused_with("list_tickets", "{\"query\":\"$query\"}", "a search query must not be blank")?
+        }
+        for query in ["${longest}x", "${widest}𝔅"] {
+            assert refused_with("list_tickets", "{\"query\":\"$query\"}", "a search query has at most 200 characters")?
+        }
+        assert refused_with("list_tickets", r#"{"query":"a b c d e f g h a"}"#, "a search query has at most 8 words")?
+        for query in [longest.clone(), "  $widest  ", "a b c d e f g h"] {
+            assert listed_numbers("{\"query\":\"$query\"}")? == r#"["BLD-1"]"#
+        }
+    }
+}
