@@ -45,13 +45,14 @@
             <a href="#comments">Comments</a>
             <a href="#dependencies">Dependencies</a>
             <a href="#attachments">Attachments</a>
+            <a href="#personas">Personas</a>
           </nav>
         </details>
       </aside>
       <div class="manual-content">
-        <p class="eyebrow">Circular / Documentation · v1.5.0</p>
+        <p class="eyebrow">Circular / Documentation · v1.6.0</p>
         <h1>Work with<br>Circular<span class="accent">.</span></h1>
-        <p class="manual-lead">Circular is self-hosted. There is no public service. Deploy to your own Cloudflare account or build and run locally from source, then connect your agent and use all 33 tools.</p>
+        <p class="manual-lead">Circular is self-hosted. There is no public service. Deploy to your own Cloudflare account or build and run locally from source, then connect your agent and use all 36 tools.</p>
         <section class="manual-section" id="install">
           <p class="number">01 / SELF-HOST</p>
           <h2>Deploy Circular<span class="accent">.</span></h2>
@@ -678,13 +679,65 @@ npx wrangler dev --var LOCAL_ACCESS_BYPASS:1</code></pre></div>
             </div>
           </article>
         </section>
+        <section class="manual-section" id="personas">
+          <p class="number">12 / REFERENCE</p>
+          <h2>Personas<span class="accent">.</span></h2>
+          <p>A persona records which Cloudflare service token is meant to act as which AI agent or script, and what it may do.</p>
+          <p class="manual-note"><strong>Personas cannot log in yet.</strong> Service tokens are still refused. Login comes in a later release. Give only the token’s Client ID, never its secret.</p>
+          <p>Only a signed-in user can use these tools. Under the local login bypass there is no login, so all three refuse. Replies include <code>name</code>, <code>type</code>, <code>permission</code>, <code>client_id</code>, <code>granted_by</code> and <code>granted_at</code>, and <code>revoked_at</code> once revoked. <code>granted_by</code> is the email of the verified login, such as <code>you@example.com</code>. No tool option can set it.</p>
+          <article class="tool" id="register_persona">
+            <h3><a href="#register_persona"><code>register_persona</code></a></h3>
+            <p>Grant an AI agent or a script access through its Cloudflare service token.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>name</code></td><td>string</td><td>Required</td><td>1 to 100 characters. Unique ignoring ASCII case and never reusable.</td></tr>
+                  <tr><td><code>type</code></td><td>string</td><td>Required</td><td><code>agent</code> or <code>system</code>.</td></tr>
+                  <tr><td><code>permission</code></td><td>string</td><td>Required</td><td><code>read-only</code> or <code>read-write</code>.</td></tr>
+                  <tr><td><code>client_id</code></td><td>string</td><td>Required</td><td>The Client ID of the service token, at most 128 printable ASCII characters without spaces. An active persona must not already hold it.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="list_personas">
+            <h3><a href="#list_personas"><code>list_personas</code></a></h3>
+            <p>List personas, revoked ones included, ordered by name ignoring ASCII case, at most 50 per call.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>after</code></td><td>string</td><td>Optional</td><td>Use the <code>after</code> value from the previous response to get the next page.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <article class="tool" id="revoke_persona">
+            <h3><a href="#revoke_persona"><code>revoke_persona</code></a></h3>
+            <p>Revoke a persona for good. It stays listed, and its Client ID can be registered again under a new name.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>name</code></td><td>string</td><td>Required</td><td>The persona name, ignoring ASCII case.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
       </div>
     </main>
     <footer class="site-footer">
       <div class="container footer-inner">
         <a class="brand" href="../index.html">
           <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><path fill-rule="evenodd" d="M15 1a14 14 0 1 1 0 28 14 14 0 0 1 0-28Zm0 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>circular</a>
-        <span>v1.5.0</span>
+        <span>v1.6.0</span>
         <div>
           <a href="index.html">Documentation</a>
           <a href="https://github.com/cloudbridgeuy/circular">GitHub</a>

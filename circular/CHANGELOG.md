@@ -4,6 +4,17 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-30
+
+### Added
+
+- Manage agent and system personas (`CBUY-36`): three new tools, bringing the total from 33 to 36. A persona records which Cloudflare service token, identified by its Client ID, is meant to act as which AI agent or script, and what it may do. **Personas cannot log in yet: service tokens are still refused. Login comes in a later release (`CBUY-37`).**
+  - `register_persona` takes `name`, `type` (`agent` or `system`), `permission` (`read-only` or `read-write`) and `client_id`, all required. Surrounding spaces are trimmed from the name, which has at most 100 characters, is unique ignoring ASCII case and is never reusable. A Client ID has at most 128 printable ASCII characters without spaces and belongs to at most one active persona. Give only the Client ID, never the token secret.
+  - `list_personas` takes an optional `after`. It lists every persona, revoked ones included, ordered by name ignoring ASCII case, 50 per page.
+  - `revoke_persona` takes `name`, ignoring ASCII case. Revoking is final. The persona stays listed with `revoked_at`, and its Client ID can be registered again under a new name.
+  - Only a signed-in user can use these tools. `granted_by` is the verified login email, and no tool option can set it. Under the local login bypass there is no login, so all three refuse.
+- Storage: a new `personas` SQLite table and the partial unique index `personas_active_client_id`, created on the first use of a persona tool. No existing table changes.
+
 ## [1.5.0] - 2026-12-30
 
 ### Added

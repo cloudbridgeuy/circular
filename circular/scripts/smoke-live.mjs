@@ -66,6 +66,9 @@ const EXPECTED_TOOLS = {
   list_attachments: shape(['ticket'], ['after']),
   get_attachment: shape(['id']),
   delete_attachment: shape(['id']),
+  register_persona: shape(['name', 'type', 'permission', 'client_id']),
+  list_personas: shape([], ['after']),
+  revoke_persona: shape(['name']),
 };
 
 function expect(condition, message) {

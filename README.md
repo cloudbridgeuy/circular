@@ -18,8 +18,12 @@ are public. The author’s instance is private. Run your own instance locally or
 - Keep Markdown documents on projects or tickets, comment on tickets and attach files.
   Each new comment shows who wrote it, taken from the verified login, such as `you@example.com`.
   Comments made under the local login bypass have no author.
+- Register, list and revoke personas, which record what an AI agent or a script may do with a
+  Cloudflare service token. Personas cannot log in yet. Service tokens are still refused until a
+  later release. Give only the token’s Client ID, never its secret. These three tools work only
+  for a signed-in user, so they refuse under the local login bypass.
 
-## All 33 MCP tools
+## All 36 MCP tools
 
 | Area | Tools |
 | --- | --- |
@@ -31,6 +35,7 @@ are public. The author’s instance is private. Run your own instance locally or
 | Comments | `add_comment`, `edit_comment`, `delete_comment`, `list_comments` |
 | Blockers and completion | `add_blocker`, `remove_blocker`, `list_blockers`, `completion_graph` |
 | Attachments | `attach_file`, `list_attachments`, `get_attachment`, `delete_attachment` |
+| Personas | `register_persona`, `list_personas`, `revoke_persona` |
 
 ## Deploy to Cloudflare
 
