@@ -66,9 +66,12 @@ priv struct TicketFilter {
     sort: Option<str>
     parent: Option<str>
     query: Option<str>
+    ready: Option<bool>
 }
 
 priv const WORD_MATCH: str = " AND (instr(LOWER(title), LOWER(?)) > 0 OR instr(LOWER(description), LOWER(?)) > 0 OR EXISTS (SELECT 1 FROM comments WHERE comments.ticket = tickets.number AND instr(LOWER(body), LOWER(?)) > 0))"
+
+priv const READY_ONLY: str = " AND status NOT IN ('Done','Canceled') AND number NOT IN (SELECT parent FROM tickets WHERE parent <> '' AND status NOT IN ('Done','Canceled')) AND number NOT IN (SELECT b.ticket FROM ticket_blockers b JOIN tickets t ON t.number = b.blocker WHERE t.status NOT IN ('Done','Canceled'))"
 
 @derive(std.Json)
 priv struct TicketSummary {
@@ -164,7 +167,7 @@ priv fn run_ticket_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
         StorageError.Unreadable => refusal("the stored data is unreadable"),
         std.json.Bad { .. } => refusal(
             if call.name == "list_tickets" {
-                "list_tickets: team, status, project, ticket_type, priority, due_before, due_after, sort, parent, after and query must be strings"
+                "list_tickets: team, status, project, ticket_type, priority, due_before, due_after, sort, parent, after and query must be strings, and ready must be true or false"
             } else {
                 "create_ticket needs a string team and a string title, get_ticket needs a string number, update_ticket needs a string number and string changes, and a score is an integer"
             },
@@ -556,8 +559,13 @@ priv fn list_tickets(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails 
             params.push(word.clone())
         }
     }
+    let readiness = ""
+    if arguments.ready ?? false {
+        ensure_blocker_schema()?
+        readiness = READY_ONLY
+    }
     let rows = Db.run(
-        "SELECT number, title, status, project, ticket_type, priority, due_date, score, parent FROM tickets WHERE ($rank > ? OR ($rank = ? AND (team > ? OR (team = ? AND seq > CAST(? AS INTEGER))))) AND (? = '' OR team = ?) AND (? = '' OR status = ?) AND (? = '' OR project = ?) AND (? = '' OR LOWER(ticket_type) = ?) AND (? = '' OR priority = ?) AND (? = '' OR (due_date <> '' AND due_date <= ?)) AND (? = '' OR (due_date <> '' AND due_date >= ?)) AND (? = '' OR parent = ?)$search ORDER BY $rank ASC, team ASC, seq ASC LIMIT ${PAGE_SIZE + 1}",
+        "SELECT number, title, status, project, ticket_type, priority, due_date, score, parent FROM tickets WHERE ($rank > ? OR ($rank = ? AND (team > ? OR (team = ? AND seq > CAST(? AS INTEGER))))) AND (? = '' OR team = ?) AND (? = '' OR status = ?) AND (? = '' OR project = ?) AND (? = '' OR LOWER(ticket_type) = ?) AND (? = '' OR priority = ?) AND (? = '' OR (due_date <> '' AND due_date <= ?)) AND (? = '' OR (due_date <> '' AND due_date >= ?)) AND (? = '' OR parent = ?)$readiness$search ORDER BY $rank ASC, team ASC, seq ASC LIMIT ${PAGE_SIZE + 1}",
         params,
     )?
     let tickets: Vec<TicketSummary> = []
