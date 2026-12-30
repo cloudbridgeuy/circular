@@ -52,7 +52,7 @@ priv fn listed_teams() -> Vec<ListedTeam> needs { Db } fails { std.json.Bad } {
 }
 
 test "a created team appears in the team list" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         let created = call("create_team", r#"{"key":"BLD","name":"Builders"}"#)
         assert !refused(created)?
         assert std.json.encode(listed_teams()?) == r#"[{"key":"BLD","name":"Builders"}]"#
@@ -60,7 +60,7 @@ test "a created team appears in the team list" {
 }
 
 test "a key is 2 to 5 letters stored in uppercase and any other key is refused" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert !refused(call("create_team", r#"{"key":"ab","name":"Shortest"}"#))?
         assert !refused(call("create_team", r#"{"key":"VwXyZ","name":"Longest"}"#))?
         for arguments in [
@@ -78,7 +78,7 @@ test "a key is 2 to 5 letters stored in uppercase and any other key is refused" 
 }
 
 test "a key already in use is refused with a clear error and nothing is saved" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert !refused(call("create_team", r#"{"key":"BLD","name":"Builders"}"#))?
         let second = call("create_team", r#"{"key":"bld","name":"Impostors"}"#)
         assert refused(second)?
@@ -133,7 +133,7 @@ priv fn after_arguments(after: str) -> str {
 }
 
 test "a name of 100 code points is accepted and 101 is refused with nothing saved" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         let longest = repeated("𝔅", 100)
         assert created("AA", "  $longest  ")?
         let reply = call("create_team", "{\"key\":\"AB\",\"name\":\"${repeated("𝔅", 101)}\"}")
@@ -144,7 +144,7 @@ test "a name of 100 code points is accepted and 101 is refused with nothing save
 }
 
 test "a page holds at most 50 teams and following the pages reaches every team" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         let expected: Vec<str> = []
         for index in 0..100 {
             assert created(key_of(index), "Team")?
@@ -170,7 +170,7 @@ test "a page holds at most 50 teams and following the pages reaches every team" 
 }
 
 test "teams that existed at the start appear exactly once when teams are created between pages" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         let expected: Vec<str> = []
         for index in 26..86 {
             assert created(key_of(index), "Team")?
@@ -195,7 +195,7 @@ test "teams that existed at the start appear exactly once when teams are created
 }
 
 test "every team is listed when the stored teams exceed one 64 KiB read" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
         let name = repeated("𝔅", 100)
         let expected: Vec<str> = []
         for index in 0..200 {
@@ -248,7 +248,7 @@ priv fn read_ticket(number: str) -> str needs { Db } {
 }
 
 test "a ticket gets the next number of its team and a number is never reused" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         assert opened("BLD")? == "BLD-1"
@@ -262,7 +262,7 @@ test "a ticket gets the next number of its team and a number is never reused" {
 }
 
 test "a ticket is read back by its number and an unknown or malformed number is refused" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         let reply = call("create_ticket", r#"{"team":"BLD","title":"  Fix the roof ","description":"It leaks."}"#)
         assert !refused(reply)?
@@ -283,7 +283,7 @@ test "a ticket is read back by its number and an unknown or malformed number is 
 }
 
 test "a ticket without a title or in an unknown team is refused with nothing saved" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         for arguments in [r#"{"team":"BLD"}"#, r#"{"team":"BLD","title":""}"#, r#"{"team":"BLD","title":"   "}"#] {
             let untitled = call("create_ticket", arguments)
@@ -303,7 +303,7 @@ test "a ticket without a title or in an unknown team is refused with nothing sav
 }
 
 test "a new ticket starts in Backlog with an empty description by default" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         let reply = call("create_ticket", r#"{"team":"BLD","title":"Fix it"}"#)
         assert !refused(reply)?
@@ -326,7 +326,7 @@ priv fn stored_as(title: str, description: str, status: str) -> str {
 }
 
 test "a ticket title, description and status change one at a time without affecting the others" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert !refused(call("create_ticket", roof_ticket()))?
         let retitled = change_ticket("BLD-1", r#""title":"  Fix the gutter ""#)
@@ -344,7 +344,7 @@ test "a ticket title, description and status change one at a time without affect
 }
 
 test "a ticket moves to each of the five statuses and an unknown status is refused" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert !refused(call("create_ticket", roof_ticket()))?
         for status in ["Todo", "In Progress", "Done", "Canceled", "Backlog"] {
@@ -359,7 +359,7 @@ test "a ticket moves to each of the five statuses and an unknown status is refus
 }
 
 test "changing a missing or malformed ticket number is refused and nothing is saved" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         let missing = change_ticket("BLD-1", r#""title":"Ghost""#)
         assert refused(missing)?
@@ -427,7 +427,7 @@ priv fn open_tickets(team: str, count: u64) needs { Db } fails { std.json.Bad } 
 }
 
 test "tickets are listed unfiltered or filtered by team, status or both, and bad filters are refused" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert ticket_page("{}")?.rows == "[]"
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
@@ -466,7 +466,7 @@ test "tickets are listed unfiltered or filtered by team, status or both, and bad
 }
 
 test "pages hold at most 50 tickets and reach every ticket even with large descriptions" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         let description = repeated("x", 10000)
@@ -502,7 +502,7 @@ test "pages hold at most 50 tickets and reach every ticket even with large descr
 }
 
 test "tickets are ordered by team then number and paging survives inserts and edits between pages" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("OPS", "Operators")?
         assert created("BLD", "Builders")?
         open_tickets("OPS", 2)?
@@ -525,7 +525,7 @@ test "tickets are ordered by team then number and paging survives inserts and ed
 }
 
 test "a team's ticket is created, read, changed and found by listing its team and status" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         assert std.json.encode(listed_teams()?) == r#"[{"key":"BLD","name":"Builders"},{"key":"OPS","name":"Operators"}]"#
@@ -599,7 +599,7 @@ priv fn project_of(reply: str) -> str fails { std.json.Bad } {
 }
 
 test "an agent creates, reads, edits and lists projects" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
         assert project_page("{}")?.rows == "[]"
         let reply = call("create_project", r#"{"key":"Circular","name":"  Circular ","description":"Tickets."}"#)
         assert !refused(reply)?
@@ -656,7 +656,7 @@ test "an agent creates, reads, edits and lists projects" {
 }
 
 test "a ticket is added to a project, moved to another and removed" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert started_project("alpha")?
         assert started_project("beta")?
@@ -686,7 +686,7 @@ test "a ticket is added to a project, moved to another and removed" {
 }
 
 test "tickets can be filtered by project" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         for key in ["alpha", "beta", "idle"] {
@@ -755,7 +755,7 @@ priv fn type_of(reply: str) -> str fails { std.json.Bad } {
 }
 
 test "Circular starts with the default ticket types and a removed default stays removed" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert std.json.encode(type_names()?) == r#"["Bug","Epic","Subtask","Task","Ticket"]"#
         assert !refused(deleted_type("Subtask"))?
         assert std.json.encode(type_names()?) == r#"["Bug","Epic","Task","Ticket"]"#
@@ -764,7 +764,7 @@ test "Circular starts with the default ticket types and a removed default stays 
 }
 
 test "an agent adds, renames and removes ticket types" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert !refused(added_type("  Spike "))?
         assert !refused(added_type("chore"))?
@@ -803,7 +803,7 @@ test "an agent adds, renames and removes ticket types" {
 }
 
 test "a ticket type is set, changed, cleared and filtered, also on tickets stored before types existed" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         let old_table = try Db.run(
@@ -852,7 +852,7 @@ test "a ticket type is set, changed, cleared and filtered, also on tickets store
 }
 
 test "removing a ticket type in use is refused with its name and ticket count" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert type_of(typed_ticket("BLD", "Bug"))? == "Bug"
         assert type_of(typed_ticket("BLD", "Bug"))? == "Bug"
@@ -904,7 +904,7 @@ priv fn paged_numbers(filter: str, most: u64) -> str needs { Db } fails { std.js
 }
 
 test "priority, due date and score are set, changed, kept and cleared, also on tickets stored by 0.3.0" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         let old_table = try Db.run(
@@ -939,7 +939,7 @@ test "priority, due date and score are set, changed, kept and cleared, also on t
 }
 
 test "an unknown priority, an impossible due date or a score outside 1 to 100 is refused with nothing saved" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         let kept = r#"{"priority":"High","due_date":"2026-02-28","score":7}"#
         assert details_of(detailed_ticket("BLD", r#""priority":"High","due_date":"2026-02-28","score":7"#))? == kept
@@ -978,7 +978,7 @@ test "an unknown priority, an impossible due date or a score outside 1 to 100 is
 }
 
 test "tickets are filtered by priority and due date and sorted by number, priority or due date across pages" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         assert !refused(detailed_ticket("OPS", r#""priority":"Urgent","due_date":"2027-03-01""#))?
@@ -1033,7 +1033,7 @@ test "tickets are filtered by priority and due date and sorted by number, priori
 }
 
 test "a team's projects and typed, prioritised, dated and scored tickets are listed filtered and sorted" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert started_project("roof")?
         assert !refused(added_type("Repair"))?
@@ -1152,7 +1152,7 @@ priv fn refused_with(tool: str, arguments: str, message: str) -> bool needs { Db
 }
 
 test "an agent creates, reads, edits, lists and deletes a document and invalid requests are refused" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert started_project("roof")?
         assert opened("BLD")? == "BLD-1"
@@ -1205,7 +1205,7 @@ test "an agent creates, reads, edits, lists and deletes a document and invalid r
 }
 
 test "a document belongs to one project or ticket and is listed there 50 per page without its body" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
         assert created("BLD", "Builders")?
         assert started_project("roof")?
         assert opened("BLD")? == "BLD-1"
@@ -1246,7 +1246,7 @@ test "a document belongs to one project or ticket and is listed there 50 per pag
 }
 
 test "a document longer than 70000 characters is written in parts and read back in full" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
         assert started_project("roof")?
         assert drafted(r#""project":"roof""#, "Manual")? == "DOC-1"
         let expected = ""
@@ -1345,7 +1345,7 @@ priv fn two_digits(value: u64) -> str {
 }
 
 test "an agent adds, edits, lists and deletes comments and invalid requests are refused" {
-    provide { std.sys.Clock.Test, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         assert opened("BLD")? == "BLD-2"
@@ -1405,7 +1405,7 @@ test "an agent adds, edits, lists and deletes comments and invalid requests are 
 }
 
 test "comments are listed in creation order with UTC timestamps, 10 per page, at full length" {
-    provide { std.sys.Clock.Test, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         assert opened("BLD")? == "BLD-2"
@@ -1445,7 +1445,7 @@ test "comments are listed in creation order with UTC timestamps, 10 per page, at
 }
 
 test "a ticket carries its Markdown documents and its ordered, edited, timestamped comments" {
-    provide { std.sys.Clock.Test, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         let owner = r#""ticket":"BLD-1""#
@@ -1481,7 +1481,7 @@ priv fn sub_tickets(parent: str) -> str needs { Db } fails { std.json.Bad } {
 }
 
 test "tickets nest several levels, move to another parent and detach, and only direct sub-tickets are listed" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         assert opened("BLD")? == "BLD-1"
@@ -1511,7 +1511,7 @@ test "tickets nest several levels, move to another parent and detach, and only d
 }
 
 test "a parent that would form a cycle, is malformed or does not exist is refused with nothing saved" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         assert parent_of(child_of("BLD", "BLD-1"))? == "BLD-1"
@@ -1546,7 +1546,7 @@ test "a parent that would form a cycle, is malformed or does not exist is refuse
 }
 
 test "tickets stored by 0.6.0 take a parent and their sub-tickets are paged in bounded reads" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
         assert created("BLD", "Builders")?
         let old_table = try Db.run(
             "CREATE TABLE tickets (number TEXT PRIMARY KEY, team TEXT NOT NULL, seq INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, project TEXT NOT NULL DEFAULT '', ticket_type TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT '', due_date TEXT NOT NULL DEFAULT '', score TEXT NOT NULL DEFAULT '')",
@@ -1588,7 +1588,7 @@ priv fn blockers_are(ticket: str, blocked_by: str, blocks: str) -> bool needs { 
 }
 
 test "blockers are added across teams, listed in both directions and removed, and invalid requests change nothing" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         for index in 1..=10 {
@@ -1638,7 +1638,7 @@ test "blockers are added across teams, listed in both directions and removed, an
 }
 
 test "a ticket that would block itself or close a blocker cycle is refused with nothing saved" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         assert opened("BLD")? == "BLD-1"
@@ -1657,7 +1657,7 @@ test "a ticket that would block itself or close a blocker cycle is refused with 
 }
 
 test "a cycle through both blockers and sub-tickets is refused from either side with the links unchanged" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         assert parent_of(child_of("BLD", "BLD-1"))? == "BLD-1"
@@ -1732,7 +1732,7 @@ priv fn moved(number: str, status: str) -> bool needs { Db } fails { std.json.Ba
 }
 
 test "a completion graph lists each ticket once, prerequisites first, and marks what is ready" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         assert opened("BLD")? == "BLD-1"
@@ -1785,7 +1785,7 @@ test "a completion graph lists each ticket once, prerequisites first, and marks 
 }
 
 test "a canceled ticket holds nothing up and its own open work is left out of the graph" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         assert parent_of(child_of("BLD", "BLD-1"))? == "BLD-1"
@@ -1814,7 +1814,7 @@ test "a canceled ticket holds nothing up and its own open work is left out of th
 }
 
 test "a completion graph of 130 tickets is read in full across pages in bounded reads" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
         assert created("BLD", "Builders")?
         let title = repeated("𝔅", 200)
         assert ticket_number(call("create_ticket", "{\"team\":\"BLD\",\"title\":\"$title\"}"))? == "BLD-1"
@@ -1889,7 +1889,7 @@ priv fn all_moved(numbers: [str], status: str) -> bool needs { Db } fails { std.
 }
 
 test "a ticket is Done only once its whole completion graph is settled, while Canceled is always allowed" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         assert opened("BLD")? == "BLD-1"
@@ -1928,7 +1928,7 @@ test "a ticket is Done only once its whole completion graph is settled, while Ca
 }
 
 test "a Done ticket never silently gains open required work, and every refusal saves nothing" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         assert opened("BLD")? == "BLD-1"
@@ -1981,7 +1981,7 @@ test "a Done ticket never silently gains open required work, and every refusal s
 }
 
 test "GUZ-2329: a multi-team tree is finished in graph order and then stays finished" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         assert created("WEB", "Website")?
@@ -2081,7 +2081,7 @@ priv fn attachment_reference(id: str) -> str {
 }
 
 test "an attachment's metadata is stored, listed in pages of 50, read back and deleted without reusing its ID" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         assert opened("BLD")? == "BLD-2"
@@ -2124,7 +2124,7 @@ test "an attachment's metadata is stored, listed in pages of 50, read back and d
 }
 
 test "a bad attachment request or an unknown attachment is refused with nothing saved" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         let size = r#""size":1"#
@@ -2164,7 +2164,7 @@ priv fn read_team(key: str) -> str needs { Db } {
 }
 
 test "a team is read by its key in either case and an unknown key is refused" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         let expected = r#"{"key":"BLD","name":"Builders"}"#
         assert shown_team(read_team("BLD"))? == expected
@@ -2174,7 +2174,7 @@ test "a team is read by its key in either case and an unknown key is refused" {
 }
 
 test "a renamed team shows its new name and keeps its tickets and numbering" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         assert opened("BLD")? == "BLD-1"
@@ -2188,7 +2188,7 @@ test "a renamed team shows its new name and keeps its tickets and numbering" {
 }
 
 test "a blank or too long name or an unknown key is refused and no team changes" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert refused_with("update_team", r#"{"key":"BLD","name":"   "}"#, "a team name must not be blank")?
         let long = "{\"key\":\"BLD\",\"name\":\"${repeated("𝔅", 101)}\"}"
@@ -2199,7 +2199,7 @@ test "a blank or too long name or an unknown key is refused and no team changes"
 }
 
 test "a search finds tickets that have every word in their title, description or comments" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         for ticket in [
             r#"{"team":"BLD","title":"Fix Login page","description":"The roof LEAKS badly."}"#,
@@ -2228,7 +2228,7 @@ test "a search finds tickets that have every word in their title, description or
 }
 
 test "a search combines with every filter, with sort and with paging over more than one page" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         assert started_project("roof")?
@@ -2268,7 +2268,7 @@ test "a search combines with every filter, with sort and with paging over more t
 }
 
 test "a blank, too long or too wordy search is refused and the limits themselves are accepted" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         let longest = repeated("x", 200)
         let widest = repeated("𝔅", 200)
@@ -2306,7 +2306,7 @@ priv fn marked_ready(count: u64) -> str needs { Db } fails { std.json.Bad } {
 }
 
 test "only ready tickets are listed, exactly those a completion graph marks ready" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         assert listed_numbers(r#"{"ready":true}"#)? == r#"["BLD-1"]"#
@@ -2348,7 +2348,7 @@ test "only ready tickets are listed, exactly those a completion graph marks read
 }
 
 test "ready combines with every filter, with search, with sort and with paging over more than one page" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         assert started_project("roof")?
@@ -2395,7 +2395,7 @@ test "ready combines with every filter, with search, with sort and with paging o
 }
 
 test "ready false or null changes nothing and a ready that is not a boolean is refused" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         open_tickets("BLD", 3)?
         assert linked("add_blocker", "BLD-1", "BLD-2")
@@ -2413,7 +2413,7 @@ test "ready false or null changes nothing and a ready that is not a boolean is r
 }
 
 test "open lists every ticket that is not Done or Canceled, including blocked tickets and parents with open sub-tickets" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         open_tickets("BLD", 7)?
         assert parent_of(child_of("BLD", "BLD-7"))? == "BLD-7"
@@ -2428,7 +2428,7 @@ test "open lists every ticket that is not Done or Canceled, including blocked ti
 }
 
 test "open combines with every filter, with search, with ready, with sort and with paging over more than one page" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert created("OPS", "Operators")?
         assert started_project("roof")?
@@ -2481,7 +2481,7 @@ test "open combines with every filter, with search, with ready, with sort and wi
 }
 
 test "open false or null changes nothing and an open that is not a boolean is refused" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         open_tickets("BLD", 3)?
         assert linked("add_blocker", "BLD-1", "BLD-2")
@@ -2503,7 +2503,7 @@ priv const BEN: str = r#"{"type":"user","name":"ben@example.com"}"#
 priv const BY_ANA: str = r#""author":{"type":"user","name":"ana@example.com"}"#
 
 test "a comment records its verified author, shows it when listed and keeps it when another caller edits" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         let added = call_as(ANA, "add_comment", comment_addition("BLD-1", "First"))
@@ -2525,7 +2525,7 @@ test "a comment records its verified author, shows it when listed and keeps it w
 }
 
 test "an author tool argument never sets or changes the author of a comment" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         let claimed = r#""author":{"type":"user","name":"mallory@example.com"}"#
@@ -2552,7 +2552,7 @@ test "an author tool argument never sets or changes the author of a comment" {
 }
 
 test "comments stored before authors existed read without one and new comments there get one" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         for statement in [
@@ -2588,7 +2588,7 @@ priv fn user_caller(name: str) -> str {
 }
 
 test "a malformed caller is refused and nothing is saved" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         let first = call_as(ANA, "add_comment", comment_addition("BLD-1", "First"))
@@ -2665,7 +2665,7 @@ priv fn persona_names() -> str needs { Db } fails { std.json.Bad } {
 }
 
 test "registered personas are listed with every field and who granted access" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         let claimed = r#"{"name":"  Scribe  ","type":"agent","permission":"read-write","client_id":"scribe.access","granted_by":"mallory@example.com"}"#
         let agent = call_as(ANA, "register_persona", claimed)
         assert !refused(agent)?
@@ -2705,7 +2705,7 @@ test "registered personas are listed with every field and who granted access" {
 }
 
 test "a refused persona call saves nothing and says why" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         let longest = repeated("𝔅", 100)
         assert registered("Scout", "scout.access")?
         assert registered(longest, "longest.access")?
@@ -2743,7 +2743,7 @@ test "a refused persona call saves nothing and says why" {
 }
 
 test "revoking a persona is final and frees only its Client ID" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert registered("Scout", "scout.access")?
         let granted = persona_page("{}")?.personas[0].granted_at.clone()
         let revoked = call_as(BEN, "revoke_persona", r#"{"name":"sCOUT"}"#)
@@ -2776,7 +2776,7 @@ test "revoking a persona is final and frees only its Client ID" {
 }
 
 test "51 personas are listed as a page of 50 and a page of 1" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         let expected: Vec<str> = []
         for index in 0..51 {
             let prefix = if index % 2 == 0 { "persona" } else { "Persona" }
@@ -2841,7 +2841,7 @@ priv layer Db.Unreadable: Db needs { Db } {
 }
 
 test "a service token without an active persona granted by the current owner is refused on every request" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         for reply in admission_requests(token_caller("scout.access")) {
             assert access_denied(reply)
         }
@@ -2949,7 +2949,7 @@ priv fn stored_data() -> str needs { Db } {
 }
 
 test "a read-only persona may use exactly the fourteen read tools and changes nothing" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         for title in ["One", "Two", "Three"] {
             assert !refused(call("create_ticket", "{\"team\":\"BLD\",\"title\":\"$title\"}"))?
@@ -2988,7 +2988,7 @@ test "a read-only persona may use exactly the fourteen read tools and changes no
 }
 
 test "a read-write persona changes data but never manages personas" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert granted(ANA, "Writer", "system", "read-write", "writer.access")?
         let ticket = call_as(WRITER, "create_ticket", r#"{"team":"BLD","title":"Written"}"#)
@@ -3010,7 +3010,7 @@ test "a read-write persona changes data but never manages personas" {
 }
 
 test "a persona changes only its own comments while the user can change any" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         assert granted(ANA, "ScRibe", "agent", "read-write", "scribe.access")?
@@ -3054,7 +3054,7 @@ test "a persona changes only its own comments while the user can change any" {
 }
 
 test "the tool list labels exactly the fourteen read tools as read-only" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         let labelled: Vec<str> = []
         for tool in listed_tools()? {
             if tool.annotations is .Some(hints) && (hints.read_only_hint ?? false) {
@@ -3066,7 +3066,7 @@ test "the tool list labels exactly the fourteen read tools as read-only" {
 }
 
 test "a reused Client ID gets the new persona and never the revoked one" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Db.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         assert opened("BLD")? == "BLD-1"
         assert granted(ANA, "Earlier", "agent", "read-write", "scout.access")?

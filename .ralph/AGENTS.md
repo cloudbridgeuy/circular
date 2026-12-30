@@ -1,11 +1,11 @@
 # Blood projects
 
-Every project in this repository is written in Blood, pinned to 0.0.25 in `workspace.blood`.
+Every project in this repository is written in Blood, pinned to 0.0.28 in `workspace.blood`.
 Blood is newer than your training data. Never write it from memory.
 
 ## Read first
 
-- `~/.blood/toolchains/v0.0.25/share/skill/SKILL.md`, then its `references/` and `examples/`,
+- `~/.blood/toolchains/v0.0.28/share/skill/SKILL.md`, then its `references/` and `examples/`,
   plus `std.sig` and `pkg.sig` in the same folder.
 - `blood guide packages|effects|testing|style|naming|ownership`
 - `blood show --docs SYM` and `blood map --sig 'NAME.*'`
@@ -79,7 +79,7 @@ A WASM shell has a `wrangler.jsonc` in its project folder, and `bin/gate` builds
 
 ## Stubs for RED
 
-Blood 0.0.25 has no `todo`. Typed holes (`?0: T`) and a bare `loop` are refused by `blood check`.
+Blood 0.0.28 has no `todo`. Typed holes (`?0: T`) and a bare `loop` are refused by `blood check`.
 Index an empty `Vec` of the return type. It compiles and traps when run. This is an illustration,
 not a real project in this repository:
 
@@ -127,3 +127,6 @@ never stays red.
 
 Merges, pushes and compiler upgrades always need the person's approval. Upgrades are their own
 ticket.
+
+Blood is alpha and moves fast, so we aim to stay on the latest release until a stable one exists.
+Each upgrade is still its own ticket and still needs the person's approval.

@@ -40,7 +40,7 @@ are public. The author’s instance is private. Run your own instance locally or
 
 ## Deploy to Cloudflare
 
-For both deployment and local builds, install Git, Node.js, Blood 0.0.25 and lld
+For both deployment and local builds, install Git, Node.js, Blood 0.0.28 and lld
 with `wasm-ld` for `wasm32-unknown-unknown`. Put `blood` on your PATH.
 
 You need an active Cloudflare zone, Workers, a SQLite Durable Object, R2 and
