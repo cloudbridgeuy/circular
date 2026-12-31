@@ -355,7 +355,7 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
         labelled_tools.push(labelled(move tool))
     }
     let catalog = mcp.Catalog.new(mcp.Catalog.Spec { tools: labelled_tools })?
-    mcp.Session.new(mcp.Session.Config.new("circular", "1.7.1"), move catalog)?
+    mcp.Session.new(mcp.Session.Config.new("circular", "1.8.0"), move catalog)?
 }
 
 priv fn opens_session(request: [u8]) -> bool {

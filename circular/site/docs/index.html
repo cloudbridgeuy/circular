@@ -46,13 +46,14 @@
             <a href="#dependencies">Dependencies</a>
             <a href="#attachments">Attachments</a>
             <a href="#personas">Personas</a>
+            <a href="#history">History</a>
           </nav>
         </details>
       </aside>
       <div class="manual-content">
-        <p class="eyebrow">Circular / Documentation · v1.7.1</p>
+        <p class="eyebrow">Circular / Documentation · v1.8.0</p>
         <h1>Work with<br>Circular<span class="accent">.</span></h1>
-        <p class="manual-lead">Circular is self-hosted. There is no public service. Deploy to your own Cloudflare account or build and run locally from source, then connect your agent and use all 36 tools.</p>
+        <p class="manual-lead">Circular is self-hosted. There is no public service. Deploy to your own Cloudflare account or build and run locally from source, then connect your agent and use all 37 tools.</p>
         <section class="manual-section" id="install">
           <p class="number">01 / SELF-HOST</p>
           <h2>Deploy Circular<span class="accent">.</span></h2>
@@ -694,8 +695,8 @@ npx wrangler dev --var LOCAL_ACCESS_BYPASS:1</code></pre></div>
 CF-Access-Client-Secret: &lt;client-secret&gt;</code></pre></div>
           <p>The Client ID is matched exactly, including case, to an active persona granted by the current owner. A token that is unregistered, revoked or granted by a former owner gets the error <code>this service token has no access</code>, as does any token when the lookup fails in storage.</p>
           <h3>Permissions</h3>
-          <p>A <code>read-only</code> persona may use these 14 tools, which <code>tools/list</code> marks as read-only, and is refused every other tool:</p>
-          <p><code>get_team</code>, <code>list_teams</code>, <code>get_ticket</code>, <code>list_tickets</code>, <code>get_project</code>, <code>list_projects</code>, <code>list_ticket_types</code>, <code>get_document</code>, <code>list_documents</code>, <code>list_comments</code>, <code>list_blockers</code>, <code>completion_graph</code>, <code>list_attachments</code>, <code>get_attachment</code></p>
+          <p>A <code>read-only</code> persona may use these 15 tools, which <code>tools/list</code> marks as read-only, and is refused every other tool:</p>
+          <p><code>get_team</code>, <code>list_teams</code>, <code>get_ticket</code>, <code>list_tickets</code>, <code>get_project</code>, <code>list_projects</code>, <code>list_ticket_types</code>, <code>get_document</code>, <code>list_documents</code>, <code>list_comments</code>, <code>list_blockers</code>, <code>completion_graph</code>, <code>list_attachments</code>, <code>get_attachment</code>, <code>list_history</code>. <a class="manual-link" href="#history">Persona history</a> is the exception: it needs a signed-in user.</p>
           <p>A <code>read-write</code> persona may use every tool except <code>register_persona</code>, <code>list_personas</code> and <code>revoke_persona</code>. Any persona may edit or delete only its own comments.</p>
           <h3>Revoke a persona</h3>
           <p>Call <code>revoke_persona</code> with its name. The token is refused from its next request. Revoking is final, and the persona’s comments keep its name. It does not delete the token in Cloudflare, so also remove it from the Access policy or delete it in Zero Trust.</p>
@@ -747,13 +748,43 @@ CF-Access-Client-Secret: &lt;client-secret&gt;</code></pre></div>
             </div>
           </article>
         </section>
+        <section class="manual-section" id="history">
+          <p class="number">13 / REFERENCE</p>
+          <h2>History<span class="accent">.</span></h2>
+          <p>Every change to a team, project, ticket type, persona or ticket is written to one ordered, versioned ledger. A change that cannot be recorded is fully undone, and the database refuses to edit, delete or replace old entries.</p>
+          <p class="manual-note">Text that is edited out or deleted stays in the ledger for good. Do not put secrets in tickets, comments or documents.</p>
+          <article class="tool" id="list_history">
+            <h3><a href="#list_history"><code>list_history</code></a></h3>
+            <p>List who changed one ticket, team, project, ticket type or persona, when and what changed, oldest first, at most 7 per call. Give exactly one of <code>ticket</code>, <code>team</code>, <code>project</code>, <code>ticket_type</code> or <code>persona</code>. It is a read tool, so a <code>read-only</code> persona may use it, except for persona history.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Presence</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>ticket</code></td><td>string</td><td>Optional</td><td>A ticket number such as BLD-1. Covers the ticket with its comments, documents, attachments and blockers.</td></tr>
+                  <tr><td><code>team</code></td><td>string</td><td>Optional</td><td>A team key.</td></tr>
+                  <tr><td><code>project</code></td><td>string</td><td>Optional</td><td>A project key. Covers the project and its documents.</td></tr>
+                  <tr><td><code>ticket_type</code></td><td>string</td><td>Optional</td><td>A ticket type name, current or past. A past name means the type that held it last.</td></tr>
+                  <tr><td><code>persona</code></td><td>string</td><td>Optional</td><td>A persona name, ignoring ASCII case. Signed-in users only.</td></tr>
+                  <tr><td><code>after</code></td><td>string</td><td>Optional</td><td>Use the <code>after</code> value from the previous response to get the next page.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+          <h3>What an entry shows</h3>
+          <p>Each entry has <code>at</code>, <code>action</code> and, when there was a verified login, <code>author</code> with its <code>type</code> and <code>name</code>, plus <code>granted_by</code> for a persona. Depending on the change it also has <code>changes</code>, <code>blocker</code>, <code>comment</code>, <code>document</code> and <code>title</code>, or <code>attachment</code> and <code>filename</code>.</p>
+          <p><code>changes</code> gives old and new values of names, ticket titles and other ticket fields, and persona settings. Descriptions, comment text and document bodies are stored in the ledger but not shown: a changed description is listed only as changed, and comments and documents appear by ID. Document titles and attachment filenames are shown, including those of deleted items. The content of attached files is not copied into the ledger.</p>
+          <h3>Data from before the history</h3>
+          <p>Changes made before 1.8.0 cannot be recovered. The first tool call that succeeds after the upgrade writes <code>opened</code> entries for the existing data, with the time of the upgrade and no author. Take a copy of your data before upgrading: going back to 1.7.1 leaves gaps in the ledger. This release has no backup to R2 and no restore.</p>
+        </section>
       </div>
     </main>
     <footer class="site-footer">
       <div class="container footer-inner">
         <a class="brand" href="../index.html">
           <svg class="brand-mark" viewBox="0 0 30 30" aria-hidden="true"><path fill-rule="evenodd" d="M15 1a14 14 0 1 1 0 28 14 14 0 0 1 0-28Zm0 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>circular</a>
-        <span>v1.7.1</span>
+        <span>v1.8.0</span>
         <div>
           <a href="index.html">Documentation</a>
           <a href="https://github.com/cloudbridgeuy/circular">GitHub</a>

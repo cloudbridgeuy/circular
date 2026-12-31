@@ -4,6 +4,30 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-30
+
+### Added
+
+- Keep a history of every change (`CBUY-18`, `CBUY-99`): each change to a team, project (with its documents), ticket type, persona or ticket (with its comments, documents, attachments and blockers) is written to one ordered, versioned ledger. Each entry has a ledger format version and a change number. The ledger holds what is needed to rebuild the data as it was at any recorded change. No tool does that rebuild in this release.
+  - One new tool, `list_history`, bringing the total from 36 to 37. It takes exactly one of `ticket`, `team`, `project`, `ticket_type` or `persona`, and an optional `after`. It returns at most 7 entries per call, oldest first.
+  - It is a read tool, so a `read-only` persona may use it, which makes 15 read tools. Persona history needs a signed-in user.
+  - A change that cannot be recorded is fully undone.
+  - The database refuses to edit, delete or replace ledger entries.
+
+### Important before you upgrade
+
+- **Text that is edited out or deleted stays in the ledger for good. Do not put secrets in tickets, comments or documents.** Remove any secret already there before upgrading, because the upgrade copies existing data into the ledger.
+  - `list_history` shows old and new values of names, ticket titles and other ticket fields, and persona settings. It shows document titles and attachment filenames, including those of deleted items.
+  - Descriptions, comment text and document bodies are stored but not shown by `list_history`. A changed description is listed only as changed.
+  - The content of attached files is not copied into the ledger.
+- **Take a copy of your data before upgrading.** Going back to 1.7.1 after the upgrade leaves gaps in the ledger, because 1.7.1 does not write to it. Upgrading again does not fill them.
+- Changes made before the upgrade cannot be recovered. The first tool call that succeeds after it writes `opened` entries for the existing data, with the time of the upgrade and no author.
+- This release does not include backup to R2 or restore.
+
+### Storage
+
+- New SQLite tables `ledger`, `ledger_text` and `ledger_opening`, with indexes and triggers, created on that first call. No existing table gains or loses a column.
+
 ## [1.7.1] - 2026-12-30
 
 ### Changed
