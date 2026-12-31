@@ -2883,7 +2883,7 @@ test "a service token without an active persona granted by the current owner is 
     }
 }
 
-priv const READ_TOOLS: str = r#"["list_teams","get_team","get_ticket","list_tickets","get_project","list_projects","list_ticket_types","get_document","list_documents","list_comments","list_blockers","completion_graph","list_attachments","get_attachment"]"#
+priv const READ_TOOLS: str = r#"["list_teams","get_team","get_ticket","list_tickets","get_project","list_projects","list_ticket_types","get_document","list_documents","list_comments","list_blockers","completion_graph","list_attachments","get_attachment","list_ticket_history"]"#
 
 @derive(std.Json)
 priv struct ToolHints {
@@ -2929,7 +2929,7 @@ priv fn valid_arguments(tool: str) -> str {
         "add_comment" => r#"{"ticket":"BLD-1","body":"Another"}"#,
         "edit_comment" => r#"{"id":"CMT-1","body":"Changed"}"#,
         "delete_comment" => r#"{"id":"CMT-1"}"#,
-        "list_comments" | "list_blockers" | "completion_graph" | "list_attachments" => r#"{"ticket":"BLD-1"}"#,
+        "list_comments" | "list_blockers" | "completion_graph" | "list_attachments" | "list_ticket_history" => r#"{"ticket":"BLD-1"}"#,
         "add_blocker" => r#"{"ticket":"BLD-2","blocker":"BLD-3"}"#,
         "remove_blocker" => r#"{"ticket":"BLD-1","blocker":"BLD-2"}"#,
         "attach_file" => "{\"ticket\":\"BLD-1\",\"filename\":\"more.txt\",\"size\":1,\"sha256\":\"$sha256\"}",
@@ -2948,7 +2948,7 @@ priv fn stored_data() -> str needs { Db } {
     snapshot
 }
 
-test "a read-only persona may use exactly the fourteen read tools and changes nothing" {
+test "a read-only persona may use exactly the fifteen read tools and changes nothing" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         for title in ["One", "Two", "Three"] {
@@ -2962,9 +2962,9 @@ test "a read-only persona may use exactly the fourteen read tools and changes no
         assert !refused(call("attach_file", valid_arguments("attach_file")))?
         assert granted(ANA, "Scout", "agent", "read-only", "scout.access")?
         let names = [tool.name.clone() for tool in listed_tools()?]
-        assert names.len() == 36
+        assert names.len() == 37
         let reads = read_names()?
-        assert reads.len() == 14
+        assert reads.len() == 15
         for name in reads {
             assert names.contains(name)
         }
@@ -3053,7 +3053,7 @@ test "a persona changes only its own comments while the user can change any" {
     }
 }
 
-test "the tool list labels exactly the fourteen read tools as read-only" {
+test "the tool list labels exactly the fifteen read tools as read-only" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         let labelled: Vec<str> = []
         for tool in listed_tools()? {
@@ -3089,5 +3089,516 @@ test "a reused Client ID gets the new persona and never the revoked one" {
         assert comment.contains("\"result\"")
         assert !refused(comment)?
         assert comment.contains(r#""author":{"type":"agent","name":"Current"}"#)
+    }
+}
+
+@derive(std.Json)
+priv struct ShownActor {
+    @std.Json(rename: "type")
+    kind: str
+    name: str
+    @std.Json(omit_empty)
+    granted_by: Option<str>
+}
+
+@derive(std.Json)
+priv struct ShownChange {
+    field: str
+    @std.Json(omit_empty)
+    old: Option<str>
+    @std.Json(omit_empty)
+    new: Option<str>
+}
+
+@derive(std.Json)
+priv struct ShownEntry {
+    at: str
+    @std.Json(omit_empty)
+    author: Option<ShownActor>
+    action: str
+    @std.Json(omit_empty)
+    changes: Option<Vec<ShownChange>>
+    @std.Json(omit_empty)
+    blocker: Option<str>
+    @std.Json(omit_empty)
+    comment: Option<str>
+    @std.Json(omit_empty)
+    document: Option<str>
+    @std.Json(omit_empty)
+    title: Option<str>
+    @std.Json(omit_empty)
+    attachment: Option<str>
+    @std.Json(omit_empty)
+    filename: Option<str>
+}
+
+priv struct HistoryPage {
+    entries: Vec<str>
+    after: Option<str>
+}
+
+priv fn history_page(caller: str, arguments: str) -> HistoryPage needs { Db } fails { std.json.Bad } {
+    let reply = call_as(caller, "list_ticket_history", arguments)
+    assert reply.contains("\"structuredContent\"")
+    let bytes = std.bytes.of_str(reply)
+    let content = result_content(bytes)?
+    let entries = content.field("entries")?.decode<Vec<ShownEntry>>()?
+    HistoryPage { entries: [std.json.encode(entry.clone()) for entry in entries], after: content.opt_str("after")? }
+}
+
+priv fn history_of(caller: str, number: str) -> str needs { Db } fails { std.json.Bad } {
+    let entries: Vec<str> = []
+    let arguments = "{\"ticket\":\"$number\"}"
+    let pages: u64 = 0
+    loop {
+        let page = history_page(caller, arguments)?
+        for entry in page.entries {
+            entries.push(entry.clone())
+        }
+        pages += 1
+        assert pages <= 10
+        let .Some(after) = page.after else { break }
+        arguments = "{\"ticket\":\"$number\",\"after\":\"$after\"}"
+    }
+    std.text.join(entries, "\n")
+}
+
+priv fn entry_at(at: str, author: str, rest: str) -> str {
+    let by = if author.is_empty() { "" } else { "\"author\":$author," }
+    "{\"at\":\"$at\",$by$rest}"
+}
+
+priv const EPOCH: str = "1970-01-01T00:00:00Z"
+priv const ANA_ACTOR: str = r#"{"type":"user","name":"ana@example.com"}"#
+priv const SCRIBE_ACTOR: str = r#"{"type":"agent","name":"Scribe","granted_by":"ana@example.com"}"#
+priv const CREATED_ACTION: str = r#""action":"created""#
+
+test "creating and changing a ticket records who, when and what changed" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert !refused(call("create_project", r#"{"key":"site","name":"Site"}"#))?
+        assert !refused(call("create_ticket_type", r#"{"name":"Chore"}"#))?
+        assert !refused(call_as(ANA, "create_ticket", r#"{"team":"BLD","title":"Parent"}"#))?
+        assert !refused(call_as(ANA, "create_ticket", r#"{"team":"BLD","title":"First","description":"secret original"}"#))?
+        std.sys.Clock.Test.advance(std.time.seconds(90))
+        let change = r#"{"number":"BLD-2","title":"Second","description":"secret rewrite","status":"In Progress","project":"site","ticket_type":"Chore","priority":"High","due_date":"2030-01-02","score":5,"parent":"BLD-1"}"#
+        assert !refused(call_as(BEN, "update_ticket", change))?
+        std.sys.Clock.Test.advance(std.time.seconds(30))
+        assert !refused(call_as(ANA, "update_ticket", change))?
+        assert !refused(call_as(ANA, "update_ticket", r#"{"number":"BLD-2"}"#))?
+        assert !refused(call_as(ANA, "rename_ticket_type", r#"{"name":"Chore","new_name":"Errand"}"#))?
+        assert !refused(call("update_ticket", r#"{"number":"BLD-2","priority":"","score":0,"parent":""}"#))?
+        let created_entry = entry_at(EPOCH, ANA_ACTOR, CREATED_ACTION)
+        let changed = entry_at(
+            "1970-01-01T00:01:30Z",
+            r#"{"type":"user","name":"ben@example.com"}"#,
+            r#""action":"changed","changes":[{"field":"title","old":"First","new":"Second"},{"field":"description"},{"field":"status","old":"Backlog","new":"In Progress"},{"field":"project","new":"site"},{"field":"ticket_type","new":"Chore"},{"field":"priority","new":"High"},{"field":"due_date","new":"2030-01-02"},{"field":"score","new":"5"},{"field":"parent","new":"BLD-1"}]"#,
+        )
+        let cleared = entry_at(
+            "1970-01-01T00:02:00Z",
+            "",
+            r#""action":"changed","changes":[{"field":"priority","old":"High"},{"field":"score","old":"5"},{"field":"parent","old":"BLD-1"}]"#,
+        )
+        let renamed = entry_at(
+            "1970-01-01T00:02:00Z",
+            ANA_ACTOR,
+            r#""action":"changed","changes":[{"field":"ticket_type","old":"Chore","new":"Errand"}]"#,
+        )
+        assert history_of("", "bld-2")? == "$created_entry\n$changed\n$renamed\n$cleared"
+        assert !call("list_ticket_history", r#"{"ticket":"BLD-2"}"#).contains("secret")
+        assert history_of("", "BLD-1")? == created_entry
+    }
+}
+
+test "a persona's history entry keeps the user who granted it, even after it is revoked" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert granted(ANA, "Scribe", "agent", "read-write", "scribe.access")?
+        assert granted(ANA, "Scout", "agent", "read-only", "scout.access")?
+        assert !refused(call_as(ANA, "create_ticket", r#"{"team":"BLD","title":"First"}"#))?
+        assert !refused(call_as(SCRIBE, "update_ticket", r#"{"number":"BLD-1","title":"Second"}"#))?
+        let created_entry = entry_at(EPOCH, ANA_ACTOR, CREATED_ACTION)
+        let changed = entry_at(EPOCH, SCRIBE_ACTOR, r#""action":"changed","changes":[{"field":"title","old":"First","new":"Second"}]"#)
+        let expected = "$created_entry\n$changed"
+        assert history_of(ANA, "BLD-1")? == expected
+        assert !refused(call_as(ANA, "revoke_persona", r#"{"name":"Scribe"}"#))?
+        assert history_of(ANA, "BLD-1")? == expected
+        assert history_of(SCOUT, "BLD-1")? == expected
+    }
+}
+
+test "blocker, comment, document and attachment changes are recorded on their ticket only" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert !refused(call("create_project", r#"{"key":"site","name":"Site"}"#))?
+        assert !refused(call_as(ANA, "create_ticket", r#"{"team":"BLD","title":"Blocked"}"#))?
+        assert !refused(call_as(ANA, "create_ticket", r#"{"team":"BLD","title":"Blocker"}"#))?
+        let sha256 = repeated("ab", 32)
+        for step in [
+            ("add_blocker", link("BLD-1", "BLD-2")),
+            ("add_blocker", link("BLD-1", "BLD-2")),
+            ("remove_blocker", link("BLD-1", "BLD-2")),
+            ("add_comment", comment_addition("BLD-1", "secret note")),
+            ("edit_comment", comment_edit("CMT-1", "secret revision")),
+            ("delete_comment", r#"{"id":"CMT-1"}"#),
+            ("create_document", r#"{"title":"Plan","body":"secret body","ticket":"BLD-1"}"#),
+            ("update_document", r#"{"id":"DOC-1","title":"Design"}"#),
+            ("update_document", r#"{"id":"DOC-1","body":"secret addition","append":true}"#),
+            ("delete_document", r#"{"id":"DOC-1"}"#),
+            ("attach_file", "{\"ticket\":\"BLD-1\",\"filename\":\"notes.txt\",\"size\":1,\"sha256\":\"$sha256\"}"),
+            ("delete_attachment", r#"{"id":"ATT-1"}"#),
+            ("create_document", r#"{"title":"Roadmap","project":"site"}"#),
+            ("update_document", r#"{"id":"DOC-2","title":"Later"}"#),
+            ("delete_document", r#"{"id":"DOC-2"}"#),
+        ] {
+            assert !refused(call_as(ANA, step.0, step.1))?
+        }
+        let expected = [
+            entry_at(EPOCH, ANA_ACTOR, rest.clone())
+            for rest in [
+                CREATED_ACTION,
+                r#""action":"blocker_added","blocker":"BLD-2""#,
+                r#""action":"blocker_removed","blocker":"BLD-2""#,
+                r#""action":"comment_added","comment":"CMT-1""#,
+                r#""action":"comment_edited","comment":"CMT-1""#,
+                r#""action":"comment_deleted","comment":"CMT-1""#,
+                r#""action":"document_added","document":"DOC-1","title":"Plan""#,
+                r#""action":"document_edited","document":"DOC-1","title":"Design""#,
+                r#""action":"document_edited","document":"DOC-1","title":"Design""#,
+                r#""action":"document_deleted","document":"DOC-1","title":"Design""#,
+                r#""action":"attachment_added","attachment":"ATT-1","filename":"notes.txt""#,
+                r#""action":"attachment_deleted","attachment":"ATT-1","filename":"notes.txt""#,
+            ]
+        ]
+        assert history_of(ANA, "BLD-1")? == std.text.join(expected, "\n")
+        assert !call("list_ticket_history", r#"{"ticket":"BLD-1"}"#).contains("secret")
+        assert history_of(ANA, "BLD-2")? == entry_at(EPOCH, ANA_ACTOR, CREATED_ACTION)
+    }
+}
+
+priv fn retitled(number: str, old: str, new: str) -> str needs { Db } fails { std.json.Bad } {
+    assert !refused(call_as(ANA, "update_ticket", "{\"number\":\"$number\",\"title\":\"$new\"}"))?
+    entry_at(EPOCH, ANA_ACTOR, "\"action\":\"changed\",\"changes\":[{\"field\":\"title\",\"old\":\"$old\",\"new\":\"$new\"}]")
+}
+
+test "history is read oldest first in pages of 7 without repeats, gaps or other tickets" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped } {
+        assert created("BLD", "Builders")?
+        assert !refused(call_as(ANA, "create_ticket", r#"{"team":"BLD","title":"T0"}"#))?
+        assert !refused(call_as(ANA, "create_ticket", r#"{"team":"BLD","title":"Other0"}"#))?
+        let expected: Vec<str> = [entry_at(EPOCH, ANA_ACTOR, CREATED_ACTION)]
+        for index in 1..=13 {
+            expected.push(retitled("BLD-1", "T${index - 1}", "T$index")?)
+            let _ = retitled("BLD-2", "Other${index - 1}", "Other$index")?
+        }
+        let first = history_page(ANA, r#"{"ticket":"BLD-1"}"#)?
+        assert first.entries.len() == 7
+        let after = first.after ?? ""
+        let second = history_page(ANA, "{\"ticket\":\"BLD-1\",\"after\":\"$after\"}")?
+        assert second.entries.len() == 7
+        assert second.after.is_none()
+        assert history_of(ANA, "BLD-1")? == std.text.join(expected, "\n")
+        expected.push(retitled("BLD-1", "T13", "T14")?)
+        assert history_of(ANA, "BLD-1")? == std.text.join(expected, "\n")
+    }
+}
+
+test "a refused change, an unknown ticket or a bad paging value leaves no history entry" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert !refused(call_as(ANA, "create_ticket", r#"{"team":"BLD","title":"Only"}"#))?
+        let sha256 = repeated("ab", 32)
+        for attempt in [
+            ("update_ticket", r#"{"number":"BLD-1","title":"Changed","status":"Shipped"}"#),
+            ("update_ticket", r#"{"number":"BLD-1","title":"Changed","project":"missing"}"#),
+            ("update_ticket", r#"{"number":"BLD-9","title":"Changed"}"#),
+            ("add_blocker", link("BLD-1", "BLD-1")),
+            ("remove_blocker", link("BLD-1", "BLD-1")),
+            ("add_comment", comment_addition("BLD-1", " ")),
+            ("create_document", r#"{"title":" ","ticket":"BLD-1"}"#),
+            ("attach_file", "{\"ticket\":\"BLD-1\",\"filename\":\"a/b\",\"size\":1,\"sha256\":\"$sha256\"}"),
+        ] {
+            assert refused(call_as(ANA, attempt.0, attempt.1))?
+        }
+        assert history_of(ANA, "BLD-1")? == entry_at(EPOCH, ANA_ACTOR, CREATED_ACTION)
+        assert refused_with("list_ticket_history", r#"{"ticket":"BLD-9"}"#, "ticket BLD-9 does not exist")?
+        assert refused_with("list_ticket_history", r#"{"ticket":"BLD"}"#, "a ticket number looks like BLD-1")?
+        for after in ["", "HIS", "HIS-0", "CMT-1", "BLD-1"] {
+            assert refused_with("list_ticket_history", "{\"ticket\":\"BLD-1\",\"after\":\"$after\"}", "list_ticket_history: after must be the after value of a previous reply")?
+        }
+    }
+}
+
+test "saving identical text records nothing while a real edit records one entry" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert created("BLD", "Builders")?
+        assert !refused(call_as(ANA, "create_ticket", r#"{"team":"BLD","title":"First","description":"Same"}"#))?
+        for step in [
+            ("add_comment", comment_addition("BLD-1", "Note")),
+            ("create_document", r#"{"title":"Plan","body":"Draft","ticket":"BLD-1"}"#),
+            ("update_ticket", r#"{"number":"BLD-1","title":"First","description":"Same","status":"Backlog"}"#),
+            ("edit_comment", comment_edit("CMT-1", "Note")),
+            ("update_document", r#"{"id":"DOC-1","title":"Plan","body":"Draft"}"#),
+            ("update_ticket", r#"{"number":"BLD-1","description":"Other"}"#),
+            ("edit_comment", comment_edit("CMT-1", "Revised")),
+            ("update_document", r#"{"id":"DOC-1","title":"Plan","body":"Final"}"#),
+        ] {
+            assert !refused(call_as(ANA, step.0, step.1))?
+        }
+        let expected = [
+            entry_at(EPOCH, ANA_ACTOR, rest.clone())
+            for rest in [
+                CREATED_ACTION,
+                r#""action":"comment_added","comment":"CMT-1""#,
+                r#""action":"document_added","document":"DOC-1","title":"Plan""#,
+                r#""action":"changed","changes":[{"field":"description"}]"#,
+                r#""action":"comment_edited","comment":"CMT-1""#,
+                r#""action":"document_edited","document":"DOC-1","title":"Plan""#,
+            ]
+        ]
+        assert history_of(ANA, "BLD-1")? == std.text.join(expected, "\n")
+    }
+}
+
+priv layer Db.AppendOnly: Db needs { Db } {
+    fn run(statement: str, params: [str]) -> Vec<Vec<str>> fails { StorageError } {
+        if statement.starts_with("UPDATE ticket_history") || statement.starts_with("DELETE FROM ticket_history") {
+            fail StorageError.Failed
+        }
+        Db.run(statement, params)?
+    }
+}
+
+priv fn replayed(raw: str) -> Option<circular.lib.core.TicketState> needs { Db } fails {
+    StorageError,
+    circular.lib.core.TicketNumberError,
+    circular.lib.core.LedgerError,
+} {
+    circular.lib.core.TicketState.replay(ledger_entries(circular.lib.core.TicketNumber.parse(raw)?)?)?
+}
+
+priv fn stored(raw: str) -> Option<circular.lib.core.TicketState> needs { Db } fails {
+    StorageError,
+    circular.lib.core.TicketNumberError,
+} {
+    stored_state(circular.lib.core.TicketNumber.parse(raw)?)?
+}
+
+priv fn counted(statement: str) -> str needs { Db } fails { StorageError } {
+    Db.run(statement, [])?[0][0].clone()
+}
+
+test "replaying a ticket's ledger alone rebuilds what is stored after every kind of change" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped, Db.AppendOnly } {
+        assert created("BLD", "Builders")?
+        assert !refused(call("create_project", r#"{"key":"site","name":"Site"}"#))?
+        assert !refused(call("create_ticket_type", r#"{"name":"Chore"}"#))?
+        assert granted(ANA, "Scribe", "agent", "read-write", "scribe.access")?
+        for title in ["Parent", "Target", "Second parent", "Blocker"] {
+            assert !refused(call_as(ANA, "create_ticket", "{\"team\":\"BLD\",\"title\":\"$title\"}"))?
+        }
+        let description = repeated(r#"\u0001"#, 10000)
+        let chunk = repeated(r#"\u0001"#, 9000)
+        let sha256 = repeated("ab", 32)
+        let file = "{\"ticket\":\"BLD-2\",\"filename\":\"notes.txt\",\"size\":1,\"sha256\":\"$sha256\"}"
+        for step in [
+            ("update_ticket", r#"{"number":"BLD-2","title":"Filled","description":"Filled in","status":"In Progress","project":"site","ticket_type":"Chore","priority":"High","due_date":"2030-01-02","score":5,"parent":"BLD-1"}"#),
+            ("update_ticket", r#"{"number":"BLD-2","description":"","project":"","ticket_type":"","priority":"","due_date":"","score":0,"parent":""}"#),
+            ("update_ticket", "{\"number\":\"BLD-2\",\"title\":\"Retitled\",\"description\":\"$description\",\"parent\":\"BLD-3\"}"),
+            ("add_blocker", link("BLD-2", "BLD-4")),
+            ("add_blocker", link("BLD-2", "BLD-1")),
+            ("remove_blocker", link("BLD-2", "BLD-1")),
+            ("add_comment", comment_addition("BLD-2", "first")),
+            ("create_document", r#"{"title":"Plan","body":"start","ticket":"BLD-2"}"#),
+            ("create_document", r#"{"title":"Scrap","body":"scrap","ticket":"BLD-2"}"#),
+            ("attach_file", file.clone()),
+            ("attach_file", file),
+        ] {
+            assert !refused(call_as(ANA, step.0, step.1))?
+        }
+        assert !refused(call_as(SCRIBE, "add_comment", comment_addition("BLD-2", "second")))?
+        assert !refused(call_as(ANA, "add_comment", comment_addition("BLD-2", "third")))?
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        for step in [
+            ("edit_comment", comment_edit("CMT-1", "edited")),
+            ("delete_comment", r#"{"id":"CMT-3"}"#),
+            ("update_document", r#"{"id":"DOC-1","title":"Design"}"#),
+            ("update_document", r#"{"id":"DOC-1","body":"replaced"}"#),
+            ("update_document", "{\"id\":\"DOC-1\",\"body\":\"$chunk\",\"append\":true}"),
+            ("update_document", "{\"id\":\"DOC-1\",\"body\":\"$chunk\",\"append\":true}"),
+            ("update_document", "{\"id\":\"DOC-1\",\"title\":\"Final design\",\"body\":\"$chunk\",\"append\":true}"),
+            ("delete_document", r#"{"id":"DOC-2"}"#),
+            ("delete_attachment", r#"{"id":"ATT-1"}"#),
+        ] {
+            assert !refused(call_as(ANA, step.0, step.1))?
+        }
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        assert !refused(call_as(ANA, "edit_comment", comment_edit("CMT-1", "edited")))?
+        let numbers = ["BLD-1", "BLD-2", "BLD-3", "BLD-4"]
+        let kept: Vec<Option<circular.lib.core.TicketState>> = []
+        for number in numbers {
+            let state = stored(number)?
+            assert replayed(number)? == state
+            kept.push(state.clone())
+        }
+        let .Some(target) = kept[1].clone() else {
+            assert false
+            return
+        }
+        assert circular.lib.core.TicketTitle.as_str(circular.lib.core.TicketState.ticket(target).title) == "Retitled"
+        assert circular.lib.core.TicketState.ticket(target).project.is_none()
+        assert circular.lib.core.TicketState.ticket(target).score.is_none()
+        assert circular.lib.core.TicketState.blockers(target).len() == 1
+        assert circular.lib.core.TicketState.comments(target).len() == 2
+        assert circular.lib.core.TicketState.documents(target).len() == 1
+        assert circular.lib.core.TicketState.attachments(target).len() == 1
+        for table in ["tickets", "ticket_blockers", "comments", "documents", "attachments"] {
+            let _ = Db.run("DELETE FROM $table", [])?
+        }
+        for i in 0..numbers.len() {
+            assert replayed(numbers[i].clone())? == kept[i]
+        }
+    }
+}
+
+priv fn write_release_1_7_1_data() needs { Db } fails { StorageError } {
+    for statement in [
+        "CREATE TABLE teams (key TEXT PRIMARY KEY, name TEXT NOT NULL)",
+        "CREATE TABLE team_sequences (team TEXT PRIMARY KEY, last TEXT NOT NULL)",
+        "CREATE TABLE tickets (number TEXT PRIMARY KEY, team TEXT NOT NULL, seq INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, project TEXT NOT NULL DEFAULT '', ticket_type TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT '', due_date TEXT NOT NULL DEFAULT '', score TEXT NOT NULL DEFAULT '', parent TEXT NOT NULL DEFAULT '')",
+        "CREATE TABLE ticket_blockers (ticket TEXT NOT NULL, blocker TEXT NOT NULL, PRIMARY KEY (ticket, blocker))",
+        "CREATE TABLE comments (seq INTEGER PRIMARY KEY, ticket TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, author_type TEXT NOT NULL DEFAULT '', author_name TEXT NOT NULL DEFAULT '')",
+        "CREATE TABLE comment_seq (scope TEXT PRIMARY KEY, last TEXT NOT NULL)",
+        "CREATE TABLE documents (seq INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, project TEXT NOT NULL, ticket TEXT NOT NULL)",
+        "CREATE TABLE document_seq (scope TEXT PRIMARY KEY, last TEXT NOT NULL)",
+        "CREATE TABLE attachments (seq INTEGER PRIMARY KEY, ticket TEXT NOT NULL, filename TEXT NOT NULL, content_type TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL)",
+        "CREATE TABLE attachment_seq (scope TEXT PRIMARY KEY, last TEXT NOT NULL)",
+        "INSERT INTO teams (key, name) VALUES ('BLD', 'Builders')",
+        "INSERT INTO team_sequences (team, last) VALUES ('BLD', '3')",
+        "INSERT INTO tickets (number, team, seq, title, description, status, priority, score) VALUES ('BLD-1', 'BLD', 1, 'Busy', 'Old text', 'In Progress', 'High', '8')",
+        "INSERT INTO tickets (number, team, seq, title, description, status) VALUES ('BLD-2', 'BLD', 2, 'Blocker', '', 'Todo')",
+        "INSERT INTO ticket_blockers (ticket, blocker) VALUES ('BLD-1', 'BLD-2')",
+        "INSERT INTO comments (seq, ticket, body, created_at, updated_at, author_type, author_name) VALUES (1, 'BLD-1', 'Signed', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', 'user', 'ana@example.com')",
+        "INSERT INTO comments (seq, ticket, body, created_at, updated_at) VALUES (2, 'BLD-1', 'Unsigned', '2026-01-03T00:00:00Z', '')",
+        "INSERT INTO comment_seq (scope, last) VALUES ('comments', '2')",
+        "INSERT INTO documents (seq, title, body, project, ticket) VALUES (2, 'Roadmap', 'Not a ticket document', 'site', '')",
+        "INSERT INTO document_seq (scope, last) VALUES ('documents', '2')",
+        "INSERT INTO attachments (seq, ticket, filename, content_type, size, sha256) VALUES (1, 'BLD-1', 'notes.txt', 'text/plain', 4, 'abababababababababababababababababababababababababababababababab')",
+        "INSERT INTO attachment_seq (scope, last) VALUES ('attachments', '1')",
+    ] {
+        let _ = Db.run(statement.clone(), [])?
+    }
+    let _ = Db.run("INSERT INTO documents (seq, title, body, project, ticket) VALUES (1, 'Plan', ?, '', 'BLD-1')", [repeated("\n", 40000)])?
+    let _ = Db.run(
+        "INSERT INTO tickets (number, team, seq, title, description, status) VALUES ('BLD-3', 'BLD', 3, 'Quiet', ?, 'Backlog')",
+        [repeated("\n", 10000)],
+    )?
+}
+
+test "data written by 1.7.1 gets opening entries for every ticket exactly once" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped, Db.AppendOnly } {
+        write_release_1_7_1_data()?
+        assert !refused(call("list_teams", "{}"))?
+        assert !Db.run("SELECT name FROM sqlite_master WHERE name = 'ticket_history'", [])?.is_empty()
+        assert counted("SELECT CAST(COUNT(DISTINCT ticket) AS TEXT) FROM ticket_history")? == "3"
+        assert counted("SELECT CAST(COUNT(*) AS TEXT) FROM ticket_history")? == "8"
+        let opened = [
+            entry_at(EPOCH, "", rest.clone())
+            for rest in [
+                r#""action":"opened""#,
+                r#""action":"opened","blocker":"BLD-2""#,
+                r#""action":"opened","comment":"CMT-1""#,
+                r#""action":"opened","comment":"CMT-2""#,
+                r#""action":"opened","document":"DOC-1","title":"Plan""#,
+                r#""action":"opened","attachment":"ATT-1","filename":"notes.txt""#,
+            ]
+        ]
+        assert history_of("", "BLD-1")? == std.text.join(opened, "\n")
+        assert history_of("", "BLD-3")? == entry_at(EPOCH, "", r#""action":"opened""#)
+        for number in ["BLD-1", "BLD-2", "BLD-3"] {
+            let state = stored(number)?
+            assert state.is_some()
+            assert replayed(number)? == state
+        }
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        for step in [
+            ("update_ticket", r#"{"number":"BLD-3","title":"Stirred"}"#),
+            ("edit_comment", comment_edit("CMT-2", "Revised")),
+            ("update_document", r#"{"id":"DOC-1","body":"More","append":true}"#),
+        ] {
+            assert !refused(call(step.0, step.1))?
+        }
+        for number in ["BLD-1", "BLD-2", "BLD-3"] {
+            assert replayed(number)? == stored(number)?
+        }
+        assert !refused(call("list_teams", "{}"))?
+        assert counted("SELECT CAST(COUNT(*) AS TEXT) FROM ticket_history")? == "11"
+    }
+}
+
+test "renaming a ticket type adds one entry to each affected ticket" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped, Db.AppendOnly } {
+        assert created("BLD", "Builders")?
+        assert !refused(call("create_ticket_type", r#"{"name":"Chore"}"#))?
+        assert !refused(call("create_ticket_type", r#"{"name":"Spike"}"#))?
+        for kind in ["Chore", "Chore", "Spike"] {
+            assert !refused(call_as(ANA, "create_ticket", "{\"team\":\"BLD\",\"title\":\"Typed\",\"ticket_type\":\"$kind\"}"))?
+        }
+        assert !refused(call_as(ANA, "rename_ticket_type", r#"{"name":"Chore","new_name":"Errand"}"#))?
+        let created_entry = entry_at(EPOCH, ANA_ACTOR, CREATED_ACTION)
+        let renamed = entry_at(EPOCH, ANA_ACTOR, r#""action":"changed","changes":[{"field":"ticket_type","old":"Chore","new":"Errand"}]"#)
+        assert history_of(ANA, "BLD-1")? == "$created_entry\n$renamed"
+        assert history_of(ANA, "BLD-2")? == "$created_entry\n$renamed"
+        assert history_of(ANA, "BLD-3")? == created_entry
+        for number in ["BLD-1", "BLD-2", "BLD-3"] {
+            assert replayed(number)? == stored(number)?
+        }
+    }
+}
+
+test "a failed upload appends a removal entry and replays without the attachment" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.AppendOnly } {
+        assert created("BLD", "Builders")?
+        assert !refused(call_as(ANA, "create_ticket", r#"{"team":"BLD","title":"Only"}"#))?
+        let sha256 = repeated("ab", 32)
+        assert !refused(call_as(ANA, "attach_file", "{\"ticket\":\"BLD-1\",\"filename\":\"notes.txt\",\"size\":1,\"sha256\":\"$sha256\"}"))?
+        assert discard_upload(std.bytes.of_str(r#"{"id":"ATT-1"}"#))
+        let added = entry_at(EPOCH, ANA_ACTOR, r#""action":"attachment_added","attachment":"ATT-1","filename":"notes.txt""#)
+        let removed = entry_at(EPOCH, "", r#""action":"attachment_deleted","attachment":"ATT-1","filename":"notes.txt""#)
+        let opening = entry_at(EPOCH, ANA_ACTOR, CREATED_ACTION)
+        assert history_of(ANA, "BLD-1")? == "$opening\n$added\n$removed"
+        let state = replayed("BLD-1")?
+        assert state == stored("BLD-1")?
+        let .Some(ticket) = state else {
+            assert false
+            return
+        }
+        assert circular.lib.core.TicketState.attachments(ticket).is_empty()
+    }
+}
+
+test "deleted and replaced text stays in the ledger and never appears in a history reply" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.AppendOnly } {
+        assert created("BLD", "Builders")?
+        assert !refused(call_as(ANA, "create_ticket", r#"{"team":"BLD","title":"Only","description":"earlier-description"}"#))?
+        for step in [
+            ("update_ticket", r#"{"number":"BLD-1","description":"later-description"}"#),
+            ("add_comment", comment_addition("BLD-1", "removed-comment")),
+            ("delete_comment", r#"{"id":"CMT-1"}"#),
+            ("create_document", r#"{"title":"Plan","body":"earlier-body","ticket":"BLD-1"}"#),
+            ("update_document", r#"{"id":"DOC-1","body":"later-body"}"#),
+        ] {
+            assert !refused(call_as(ANA, step.0, step.1))?
+        }
+        let secrets = ["earlier-description", "later-description", "removed-comment", "earlier-body", "later-body"]
+        let reply = call_as(ANA, "list_ticket_history", r#"{"ticket":"BLD-1"}"#)
+        assert reply.contains("comment_deleted")
+        for secret in secrets {
+            assert !reply.contains(secret)
+        }
+        let kept = "${ledger_entries(circular.lib.core.TicketNumber.parse("BLD-1")?)?}"
+        for secret in secrets {
+            assert kept.contains(secret)
+        }
     }
 }

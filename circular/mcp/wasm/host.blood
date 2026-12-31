@@ -34,3 +34,10 @@ pub fn handle(request: [u8], caller: [u8], mut reply: [u8]) -> u32 needs { Sql }
         bytes.len().to_u32()
     }
 }
+
+@export("discard_upload")
+pub fn discard_upload(record: [u8]) -> u32 needs { Sql } {
+    provide { Db.Durable } {
+        if circular.mcp.discard_upload(record) { 1 } else { 0 }
+    }
+}

@@ -25,6 +25,16 @@ export function loadBlood(module, exec) {
   wasm.__wasm_call_ctors();
 
   return {
+    discardUpload(record) {
+      const input = encoder.encode(record);
+      const inputPtr = wasm.blood_alloc(input.length, 16) >>> 0;
+      if (!inputPtr) throw new Error("blood_alloc failed");
+      bytes(inputPtr, input.length).set(input);
+      const discarded = wasm.discard_upload(inputPtr, input.length);
+      wasm.blood_free(inputPtr, input.length);
+      if (discarded !== 1) throw new Error("the failed upload could not be discarded");
+    },
+
     handle(request, caller) {
       const input = encoder.encode(request);
       const identity = encoder.encode(caller);

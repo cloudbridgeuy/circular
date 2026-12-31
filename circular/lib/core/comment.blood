@@ -15,6 +15,7 @@ pub struct CommentTimestamp {
     priv text: str
 }
 
+@derive(Eq, Show)
 pub struct Comment {
     pub id: CommentId
     pub ticket: TicketNumber

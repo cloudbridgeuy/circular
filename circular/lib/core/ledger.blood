@@ -1,0 +1,297 @@
+namespace circular.lib.core
+
+@derive(Eq, Show)
+pub struct DocumentContent {
+    pub document: Document
+    pub body: DocumentBody
+}
+
+@derive(Eq, Show)
+pub struct TicketRevision {
+    priv changes: TicketChanges
+    priv description: Option<TicketDescription>
+}
+
+@derive(Eq, Show)
+pub enum LedgerEvent {
+    TicketCreated { ticket: Ticket }
+    TicketRevised { revision: TicketRevision }
+    BlockerAdded { blocker: TicketNumber }
+    BlockerRemoved { blocker: TicketNumber }
+    CommentAdded { comment: Comment }
+    CommentEdited { comment: CommentId, body: CommentBody, updated_at: CommentTimestamp }
+    CommentDeleted { comment: CommentId }
+    DocumentAdded { content: DocumentContent }
+    DocumentEdited { document: DocumentId, title: DocumentTitle, body: DocumentBodyChange }
+    DocumentDeleted { document: DocumentId, title: DocumentTitle }
+    AttachmentAdded { attachment: Attachment }
+    AttachmentDeleted { attachment: AttachmentId, filename: AttachmentName }
+}
+
+@derive(Eq, Show)
+pub enum LedgerOrigin {
+    Opening
+    Change { author: Option<HistoryAuthor> }
+}
+
+@derive(Eq, Show)
+pub struct LedgerEntry {
+    pub origin: LedgerOrigin
+    pub at: CommentTimestamp
+    pub event: LedgerEvent
+}
+
+@derive(Eq, Show)
+pub struct TicketState {
+    priv ticket: Ticket
+    priv blockers: Vec<TicketNumber>
+    priv comments: Vec<Comment>
+    priv documents: Vec<DocumentContent>
+    priv attachments: Vec<Attachment>
+}
+
+@derive(Copy, Eq, Show)
+pub enum LedgerError {
+    TicketNotCreated
+    TicketAlreadyCreated
+    ItemAlreadyPresent
+    ItemMissing
+}
+
+pub fn TicketRevision.between(old: Ticket, new: Ticket) -> Option<TicketRevision> {
+    let .Some(changes) = TicketChanges.between(old, new) else {
+        return .None
+    }
+    let description: Option<TicketDescription> = if old.description == new.description {
+        .None
+    } else {
+        .Some(new.description.clone())
+    }
+    TicketRevision.restore(changes.clone(), move description)
+}
+
+pub fn TicketRevision.restore(
+    move changes: TicketChanges,
+    move description: Option<TicketDescription>,
+) -> Option<TicketRevision> {
+    let described = false
+    for change in TicketChanges.fields(changes) {
+        if change is .Description {
+            described = true
+        }
+    }
+    if described != description.is_some() {
+        return .None
+    }
+    .Some(TicketRevision { changes, description })
+}
+
+pub fn TicketRevision.description(revision: TicketRevision) -> view Option<TicketDescription> {
+    revision.description
+}
+
+pub fn TicketState.restore(
+    move ticket: Ticket,
+    move blockers: Vec<TicketNumber>,
+    move comments: Vec<Comment>,
+    move documents: Vec<DocumentContent>,
+    move attachments: Vec<Attachment>,
+) -> TicketState {
+    order_blockers(mut blockers)
+    TicketState { ticket, blockers, comments, documents, attachments }
+}
+
+pub fn TicketState.apply(move state: Option<TicketState>, move event: LedgerEvent) -> TicketState fails { LedgerError } {
+    let .Some(current) = state else {
+        let .TicketCreated { ticket } = event else {
+            fail LedgerError.TicketNotCreated
+        }
+        return TicketState { ticket: ticket.clone(), blockers: [], comments: [], documents: [], attachments: [] }
+    }
+    let next = current.clone()
+    match event {
+        .TicketCreated { .. } => fail LedgerError.TicketAlreadyCreated,
+        .TicketRevised { revision } => {
+            next.ticket = revised(next.ticket.clone(), revision)
+        }
+        .BlockerAdded { blocker } => {
+            if next.blockers.contains(blocker) {
+                fail LedgerError.ItemAlreadyPresent
+            }
+            next.blockers.push(blocker.clone())
+            order_blockers(mut next.blockers)
+        }
+        .BlockerRemoved { blocker } => {
+            let kept = [held.clone() for held in next.blockers if held != blocker]
+            if kept.len() == next.blockers.len() {
+                fail LedgerError.ItemMissing
+            }
+            next.blockers = kept
+        }
+        .CommentAdded { comment } => {
+            for held in next.comments {
+                if held.id == comment.id {
+                    fail LedgerError.ItemAlreadyPresent
+                }
+            }
+            next.comments.push(comment.clone())
+        }
+        .CommentEdited { comment, body, updated_at } => {
+            let found = false
+            let edited: Vec<Comment> = []
+            for held in next.comments {
+                if held.id == comment {
+                    found = true
+                    edited.push(Comment.edit(held.clone(), body.clone(), updated_at.clone()))
+                } else {
+                    edited.push(held.clone())
+                }
+            }
+            if !found {
+                fail LedgerError.ItemMissing
+            }
+            next.comments = edited
+        }
+        .CommentDeleted { comment } => {
+            let kept = [held.clone() for held in next.comments if held.id != comment]
+            if kept.len() == next.comments.len() {
+                fail LedgerError.ItemMissing
+            }
+            next.comments = kept
+        }
+        .DocumentAdded { content } => {
+            for held in next.documents {
+                if held.document.id == content.document.id {
+                    fail LedgerError.ItemAlreadyPresent
+                }
+            }
+            next.documents.push(content.clone())
+        }
+        .DocumentEdited { document, title, body } => {
+            let found = false
+            let edited: Vec<DocumentContent> = []
+            for held in next.documents {
+                if held.document.id == document {
+                    found = true
+                    edited.push(DocumentContent {
+                        document: Document.update(held.document.clone(), .Some(title.clone())),
+                        body: rewritten(held.body.clone(), body),
+                    })
+                } else {
+                    edited.push(held.clone())
+                }
+            }
+            if !found {
+                fail LedgerError.ItemMissing
+            }
+            next.documents = edited
+        }
+        .DocumentDeleted { document, .. } => {
+            let kept = [held.clone() for held in next.documents if held.document.id != document]
+            if kept.len() == next.documents.len() {
+                fail LedgerError.ItemMissing
+            }
+            next.documents = kept
+        }
+        .AttachmentAdded { attachment } => {
+            for held in next.attachments {
+                if held.id == attachment.id {
+                    fail LedgerError.ItemAlreadyPresent
+                }
+            }
+            next.attachments.push(attachment.clone())
+        }
+        .AttachmentDeleted { attachment, .. } => {
+            let kept = [held.clone() for held in next.attachments if held.id != attachment]
+            if kept.len() == next.attachments.len() {
+                fail LedgerError.ItemMissing
+            }
+            next.attachments = kept
+        }
+    }
+    next
+}
+
+pub fn TicketState.replay(entries: [LedgerEntry]) -> Option<TicketState> fails { LedgerError } {
+    let state: Option<TicketState> = .None
+    for entry in entries {
+        state = .Some(TicketState.apply(state.clone(), entry.event.clone())?)
+    }
+    state
+}
+
+pub fn TicketState.ticket(state: TicketState) -> view Ticket {
+    state.ticket
+}
+
+pub fn TicketState.blockers(state: TicketState) -> view Vec<TicketNumber> {
+    state.blockers
+}
+
+pub fn TicketState.comments(state: TicketState) -> view Vec<Comment> {
+    state.comments
+}
+
+pub fn TicketState.documents(state: TicketState) -> view Vec<DocumentContent> {
+    state.documents
+}
+
+pub fn TicketState.attachments(state: TicketState) -> view Vec<Attachment> {
+    state.attachments
+}
+
+priv fn order_blockers(mut blockers: Vec<TicketNumber>) {
+    blockers.sort_by { left, right =>
+        match TeamKey.as_str(left.team).cmp(TeamKey.as_str(right.team)) {
+            .Equal => left.seq.cmp(right.seq),
+            .Less => .Less,
+            .Greater => .Greater,
+        }
+    }
+}
+
+priv fn revised(move ticket: Ticket, revision: TicketRevision) -> Ticket {
+    let next = ticket
+    for change in TicketChanges.fields(revision.changes) {
+        match change {
+            .Title { shift } => {
+                next.title = shift.now.clone()
+            }
+            .Description => {
+                if revision.description is .Some(description) {
+                    next.description = description.clone()
+                }
+            }
+            .Status { shift } => {
+                next.status = shift.now
+            }
+            .Project { shift } => {
+                next.project = shift.now.clone()
+            }
+            .TicketType { shift } => {
+                next.ticket_type = shift.now.clone()
+            }
+            .Priority { shift } => {
+                next.priority = shift.now
+            }
+            .DueDate { shift } => {
+                next.due_date = shift.now
+            }
+            .Score { shift } => {
+                next.score = shift.now
+            }
+            .Parent { shift } => {
+                next.parent = shift.now.clone()
+            }
+        }
+    }
+    next
+}
+
+priv fn rewritten(move body: DocumentBody, change: DocumentBodyChange) -> DocumentBody {
+    match change {
+        .Keep => body,
+        .Replace { body: replacement } => replacement.clone(),
+        .Append { body: addition } => DocumentBody { text: "${body.text}${addition.text}" },
+    }
+}

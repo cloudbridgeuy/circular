@@ -10,6 +10,7 @@
     "test:attachments": "npm run build && node --test scripts/attachments.test.js",
     "test:caller": "npm run build && node --test scripts/caller.test.js",
     "test:restart": "scripts/restart.sh",
+    "test:history": "npm run build && node --test scripts/history.test.js",
     "test:smoke:live": "node scripts/smoke-live.mjs"
   },
   "devDependencies": {

@@ -125,11 +125,11 @@ priv struct ParentCycle {
     path: Vec<circular.lib.core.TicketNumber>
 }
 
-priv fn run_ticket_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
+priv fn run_ticket_tool(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } {
     try {
         match call.name {
-            "create_ticket" => create_ticket(call)?,
-            "update_ticket" => update_ticket(call)?,
+            "create_ticket" => create_ticket(call, move author)?,
+            "update_ticket" => update_ticket(call, move author)?,
             "list_tickets" => list_tickets(call)?,
             _ => get_ticket(call)?,
         }
@@ -178,7 +178,7 @@ priv fn run_ticket_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
     }
 }
 
-priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn create_ticket(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TeamKeyError,
     circular.lib.core.TicketTitleError,
@@ -276,6 +276,7 @@ priv fn create_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
             record.parent.clone() ?? "",
         ],
     )?
+    let _ = record_change(ticket.number, .None, .TicketCreated { ticket: ticket.clone() }, move author)?
     mcp.Tool.Result.structured(record)?
 }
 
@@ -293,7 +294,7 @@ priv fn get_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
     mcp.Tool.Result.structured(ticket_record(ticket))?
 }
 
-priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn update_ticket(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TicketNumberError,
     circular.lib.core.TicketTitleError,
@@ -404,6 +405,7 @@ priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
         .Backlog | .Todo | .InProgress => false,
     }
     let old_parent = stored.parent.clone()
+    let before = stored.clone()
     let ticket = circular.lib.core.Ticket.update(move stored, move title, move description, status, move project, projects, move ticket_type, types, move priority, move due_date, move score, move parent, lineage)?
     if arguments.parent.is_some() && ticket.parent is .Some(wanted) {
         refuse_dependency_cycle(wanted, ticket.number)?
@@ -423,6 +425,15 @@ priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
         refuse_added_work([wanted.clone()], ticket.status)?
     }
     let record = ticket_record(ticket)
+    if circular.lib.core.TicketRevision.between(before, ticket) is .Some(revision) {
+        let after = record_change(before.number, .Some(ticket_only(before)), .TicketRevised { revision: revision.clone() }, move author)?
+        save_ticket(circular.lib.core.TicketState.ticket(after))?
+    }
+    mcp.Tool.Result.structured(record)?
+}
+
+priv fn save_ticket(ticket: circular.lib.core.Ticket) needs { Db } fails { StorageError } {
+    let record = ticket_record(ticket)
     let _ = Db.run(
         "UPDATE tickets SET title = ?, description = ?, status = ?, project = ?, ticket_type = ?, priority = ?, due_date = ?, score = ?, parent = ? WHERE number = ?",
         [
@@ -438,7 +449,6 @@ priv fn update_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails
             record.number.clone(),
         ],
     )?
-    mcp.Tool.Result.structured(record)?
 }
 
 priv fn list_tickets(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
@@ -748,21 +758,25 @@ priv fn stored_ticket(move number: circular.lib.core.TicketNumber) -> circular.l
     if rows.is_empty() {
         fail UnknownTicket { number }
     }
-    if rows[0].len() != 9 {
+    ticket_from_columns(move number, rows[0])?
+}
+
+priv fn ticket_from_columns(move number: circular.lib.core.TicketNumber, columns: [str]) -> circular.lib.core.Ticket fails { StorageError } {
+    if columns.len() != 9 {
         fail StorageError.Unreadable
     }
-    let project = stored_assignment(rows[0][3])?
-    let ticket_type = stored_type(rows[0][4])?
-    let priority = stored_priority(rows[0][5])?
-    let due_date = stored_due_date(rows[0][6])?
-    let score = stored_score(rows[0][7])?
-    let parent = stored_parent(rows[0][8])?
+    let project = stored_assignment(columns[3])?
+    let ticket_type = stored_type(columns[4])?
+    let priority = stored_priority(columns[5])?
+    let due_date = stored_due_date(columns[6])?
+    let score = stored_score(columns[7])?
+    let parent = stored_parent(columns[8])?
     try {
         circular.lib.core.Ticket {
             number,
-            title: circular.lib.core.TicketTitle.parse(rows[0][0])?,
-            description: circular.lib.core.TicketDescription.parse(rows[0][1])?,
-            status: circular.lib.core.TicketStatus.parse(rows[0][2])?,
+            title: circular.lib.core.TicketTitle.parse(columns[0])?,
+            description: circular.lib.core.TicketDescription.parse(columns[1])?,
+            status: circular.lib.core.TicketStatus.parse(columns[2])?,
             project,
             ticket_type,
             priority,

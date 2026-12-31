@@ -4,6 +4,7 @@ import { loadBlood } from "./blood.js";
 
 const MAX_REQUEST_BYTES = 65536;
 const MAX_ATTACH_REQUEST_BYTES = 8 * 1024 * 1024;
+const REFUSED = Symbol("refused");
 
 export class Circular extends DurableObject {
   blood = null;
@@ -31,12 +32,26 @@ export class Circular extends DurableObject {
   }
 
   handle(body, caller) {
+    let reply;
+    try {
+      return this.transact(blood => {
+        reply = blood.handle(body, caller);
+        if (refused(reply)) throw REFUSED;
+        return reply;
+      });
+    } catch (error) {
+      if (error !== REFUSED) throw error;
+      return reply;
+    }
+  }
+
+  transact(run) {
     try {
       const sql = this.ctx.storage.sql;
       this.blood ??= loadBlood(wasmModule, (statement, params) => sql.exec(statement, ...params).raw().toArray());
-      return this.ctx.storage.transactionSync(() => this.blood.handle(body, caller));
+      return this.ctx.storage.transactionSync(() => run(this.blood));
     } catch (error) {
-      this.blood = null;
+      if (error !== REFUSED) this.blood = null;
       throw error;
     }
   }
@@ -57,7 +72,7 @@ export class Circular extends DurableObject {
       await this.env.ATTACHMENTS.put(record.key, bytes);
     } catch (error) {
       console.error("r2 put failed:", error.message);
-      this.handle(JSON.stringify({ ...envelope, params: { name: "delete_attachment", arguments: { id: record.id } } }), caller);
+      this.transact(blood => blood.discardUpload(JSON.stringify({ id: record.id })));
       return refusal(envelope.id, "the file content could not be stored");
     }
     return respond(reply);
@@ -109,6 +124,11 @@ function parseJson(text) {
   } catch {
     return null;
   }
+}
+
+function refused(reply) {
+  const message = reply ? JSON.parse(reply) : undefined;
+  return Boolean(message?.error || message?.result?.isError);
 }
 
 function accepted(reply) {

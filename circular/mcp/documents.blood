@@ -75,13 +75,13 @@ priv struct UnknownDocument {
     id: circular.lib.core.DocumentId
 }
 
-priv fn run_document_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
+priv fn run_document_tool(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } {
     try {
         match call.name {
-            "create_document" => create_document(call)?,
-            "update_document" => update_document(call)?,
+            "create_document" => create_document(call, move author)?,
+            "update_document" => update_document(call, move author)?,
             "list_documents" => list_documents(call)?,
-            "delete_document" => delete_document(call)?,
+            "delete_document" => delete_document(call, move author)?,
             _ => get_document(call)?,
         }
     } catch {
@@ -106,7 +106,7 @@ priv fn run_document_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
     }
 }
 
-priv fn create_document(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn create_document(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.DocumentTitleError,
     circular.lib.core.DocumentBodyError,
@@ -142,6 +142,11 @@ priv fn create_document(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fai
         "INSERT INTO document_seq (scope, last) VALUES ('documents', ?) ON CONFLICT (scope) DO UPDATE SET last = excluded.last",
         ["$sequence"],
     )?
+    if document.owner is .Ticket { number } {
+        let content = circular.lib.core.DocumentContent { document: document.clone(), body }
+        let before = ticket_only(existing_ticket(number)?)
+        let _ = record_change(number, .Some(before), .DocumentAdded { content }, move author)?
+    }
     mcp.Tool.Result.structured(record)?
 }
 
@@ -185,7 +190,7 @@ priv fn get_document(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails 
     )?
 }
 
-priv fn update_document(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn update_document(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.DocumentIdError,
     circular.lib.core.DocumentTitleError,
@@ -213,23 +218,39 @@ priv fn update_document(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fai
     }
     ensure_document_schema()?
     let stored = stored_metadata(move id)?
+    let old_title = stored.title.clone()
     let document = circular.lib.core.Document.update(move stored, move title)
     let record = document_summary(document)
     let sequence = "${circular.lib.core.DocumentId.seq(document.id)}"
+    let rewritten = match change {
+        .Keep => false,
+        .Replace { body } => Db.run(
+            "SELECT seq FROM documents WHERE seq = CAST(? AS INTEGER) AND body = ?",
+            [sequence.clone(), circular.lib.core.DocumentBody.as_str(body).to_owned()],
+        )?.is_empty(),
+        .Append { body } => !circular.lib.core.DocumentBody.as_str(body).is_empty(),
+    }
+    if document.owner is .Ticket { number } {
+        if rewritten || old_title != document.title {
+            let recorded: circular.lib.core.DocumentBodyChange = if rewritten { change.clone() } else { .Keep }
+            let before = documented_state(number, document.clone())?
+            let _ = record_change(number, .Some(before), .DocumentEdited { document: document.id.clone(), title: document.title.clone(), body: recorded }, move author)?
+        }
+    }
     match change {
         .Keep => {
-            let _ = Db.run("UPDATE documents SET title = ? WHERE seq = CAST(? AS INTEGER)", [record.title.clone(), sequence])?
+            let _ = Db.run("UPDATE documents SET title = ? WHERE seq = CAST(? AS INTEGER)", [record.title.clone(), sequence.clone()])?
         }
         .Replace { body } => {
             let _ = Db.run(
                 "UPDATE documents SET title = ?, body = ? WHERE seq = CAST(? AS INTEGER)",
-                [record.title.clone(), circular.lib.core.DocumentBody.as_str(body).to_owned(), sequence],
+                [record.title.clone(), circular.lib.core.DocumentBody.as_str(body).to_owned(), sequence.clone()],
             )?
         }
         .Append { body } => {
             let _ = Db.run(
                 "UPDATE documents SET title = ?, body = body || ? WHERE seq = CAST(? AS INTEGER)",
-                [record.title.clone(), circular.lib.core.DocumentBody.as_str(body).to_owned(), sequence],
+                [record.title.clone(), circular.lib.core.DocumentBody.as_str(body).to_owned(), sequence.clone()],
             )?
         }
     }
@@ -278,7 +299,7 @@ priv fn list_documents(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fail
     mcp.Tool.Result.structured(DocumentList { documents, after })?
 }
 
-priv fn delete_document(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn delete_document(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.DocumentIdError,
     UnknownDocument,
@@ -289,8 +310,21 @@ priv fn delete_document(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fai
     let id = circular.lib.core.DocumentId.parse(arguments.id)?
     ensure_document_schema()?
     let document = stored_metadata(move id)?
+    if document.owner is .Ticket { number } {
+        let before = documented_state(number, document.clone())?
+        let _ = record_change(number, .Some(before), .DocumentDeleted { document: document.id.clone(), title: document.title.clone() }, move author)?
+    }
     let _ = Db.run("DELETE FROM documents WHERE seq = CAST(? AS INTEGER)", ["${circular.lib.core.DocumentId.seq(document.id)}"])?
     mcp.Tool.Result.structured(DocumentReference { id: circular.lib.core.DocumentId.to_str(document.id) })?
+}
+
+priv fn documented_state(
+    number: circular.lib.core.TicketNumber,
+    move document: circular.lib.core.Document,
+) -> circular.lib.core.TicketState needs { Db } fails { StorageError } {
+    let ticket = existing_ticket(number)?
+    let content = circular.lib.core.DocumentContent { document, body: stored_body("")? }
+    circular.lib.core.TicketState.restore(move ticket, [], [], [move content], [])
 }
 
 priv fn document_owner(move project: Option<str>, move ticket: Option<str>) -> circular.lib.core.DocumentOwner fails {

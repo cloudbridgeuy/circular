@@ -25,6 +25,7 @@ pub struct AttachmentSha256 {
     priv hex: str
 }
 
+@derive(Eq, Show)
 pub struct Attachment {
     pub id: AttachmentId
     pub ticket: TicketNumber

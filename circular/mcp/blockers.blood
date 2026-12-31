@@ -18,11 +18,11 @@ priv struct BlockerList {
     blocks: Vec<str>
 }
 
-priv fn run_blocker_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
+priv fn run_blocker_tool(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } {
     try {
         match call.name {
-            "add_blocker" => add_blocker(call)?,
-            "remove_blocker" => remove_blocker(call)?,
+            "add_blocker" => add_blocker(call, move author)?,
+            "remove_blocker" => remove_blocker(call, move author)?,
             _ => list_blockers(call)?,
         }
     } catch {
@@ -41,7 +41,7 @@ priv fn run_blocker_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
     }
 }
 
-priv fn add_blocker(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn add_blocker(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TicketNumberError,
     circular.lib.core.BlockerError,
@@ -61,15 +61,19 @@ priv fn add_blocker(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
     let found = graph_ticket(added.to.clone())?
     let .Some(required) = found else { fail StorageError.Unreadable }
     refuse_added_work([added.from.clone()], required.status)?
-    let link = blocker_link(added.from, added.to)
-    let _ = Db.run(
-        "INSERT OR IGNORE INTO ticket_blockers (ticket, blocker) VALUES (?, ?)",
+    let link = blocker_link(added.from.clone(), added.to.clone())
+    let inserted = Db.run(
+        "INSERT OR IGNORE INTO ticket_blockers (ticket, blocker) VALUES (?, ?) RETURNING ticket",
         [link.ticket.clone(), link.blocker.clone()],
     )?
+    if !inserted.is_empty() {
+        let before = ticket_only(existing_ticket(added.from)?)
+        let _ = record_change(added.from, .Some(before), .BlockerAdded { blocker: added.to.clone() }, move author)?
+    }
     mcp.Tool.Result.structured(link)?
 }
 
-priv fn remove_blocker(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn remove_blocker(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TicketNumberError,
     circular.lib.core.BlockerError,
@@ -91,6 +95,8 @@ priv fn remove_blocker(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fail
     if stored.is_empty() {
         fail circular.lib.core.BlockerError.NotBlocked { ticket, blocker }
     }
+    let before = circular.lib.core.TicketState.restore(existing_ticket(ticket)?, [blocker.clone()], [], [], [])
+    let _ = record_change(ticket, .Some(before), .BlockerRemoved { blocker: blocker.clone() }, move author)?
     let _ = Db.run(
         "DELETE FROM ticket_blockers WHERE ticket = ? AND blocker = ?",
         [link.ticket.clone(), link.blocker.clone()],

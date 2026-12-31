@@ -1,0 +1,408 @@
+namespace circular.mcp
+
+priv const TEXT_PART: u64 = 5000
+
+priv const INSERT_OPENING: str = "INSERT INTO ticket_history (ticket, at, author_type, author_name, granted_by, action, detail) "
+
+priv const INSERT_TEXT: str = "INSERT INTO ticket_history_text (seq, name, part, chunk) "
+
+priv fn ensure_ledger() needs { Db } fails { StorageError } {
+    if stored_tables()?.contains("ledger_opening") {
+        return
+    }
+    ensure_history_schema()?
+    let _ = Db.run("CREATE TABLE IF NOT EXISTS ticket_history_text (seq INTEGER NOT NULL, name TEXT NOT NULL, part INTEGER NOT NULL, chunk TEXT NOT NULL, PRIMARY KEY (seq, name, part))", [])?
+    let tables = stored_tables()?
+    if tables.contains("tickets") {
+        write_opening_entries(tables, current_timestamp()?)?
+    }
+    let _ = Db.run("CREATE TABLE ledger_opening (at TEXT NOT NULL)", [])?
+}
+
+priv fn stored_tables() -> Vec<str> needs { Db } fails { StorageError } {
+    [row[0].clone() for row in Db.run("SELECT name FROM sqlite_master WHERE type = 'table'", [])?]
+}
+
+priv fn write_opening_entries(tables: Vec<str>, at: circular.lib.core.CommentTimestamp) needs { Db } fails { StorageError } {
+    let moment = circular.lib.core.CommentTimestamp.as_str(at).to_owned()
+    ensure_ticket_schema()?
+    keep_opening_rows(
+        "SELECT number, ?, '', '', '', 'opened', '{}' FROM tickets ORDER BY team, seq",
+        "SELECT h.seq, f.column1, 0, CASE f.column1 WHEN 'title' THEN t.title WHEN 'description' THEN t.description WHEN 'status' THEN t.status WHEN 'project' THEN t.project WHEN 'ticket_type' THEN t.ticket_type WHEN 'priority' THEN t.priority WHEN 'due_date' THEN t.due_date WHEN 'score' THEN t.score ELSE t.parent END FROM ticket_history h JOIN tickets t ON t.number = h.ticket CROSS JOIN (VALUES ('title'), ('description'), ('status'), ('project'), ('ticket_type'), ('priority'), ('due_date'), ('score'), ('parent')) AS f WHERE h.action = 'opened' AND h.detail = '{}'",
+        moment,
+    )?
+    if tables.contains("ticket_blockers") {
+        ensure_blocker_schema()?
+        let _ = Db.run("${INSERT_OPENING}SELECT ticket, ?, '', '', '', 'opened', json_object('blocker', blocker) FROM ticket_blockers WHERE ticket IN (SELECT number FROM tickets) ORDER BY ticket, blocker", [moment.clone()])?
+    }
+    if tables.contains("comments") {
+        ensure_comment_schema()?
+        keep_opening_rows(
+            "SELECT ticket, ?, '', '', '', 'opened', json_object('comment', 'CMT-' || seq) FROM comments WHERE ticket IN (SELECT number FROM tickets) ORDER BY seq",
+            "SELECT h.seq, f.column1, 0, CASE f.column1 WHEN 'body' THEN c.body WHEN 'created_at' THEN c.created_at WHEN 'updated_at' THEN c.updated_at WHEN 'author_type' THEN c.author_type ELSE c.author_name END FROM ticket_history h JOIN comments c ON c.seq = CAST(SUBSTR(json_extract(h.detail, '$$.comment'), 5) AS INTEGER) CROSS JOIN (VALUES ('body'), ('created_at'), ('updated_at'), ('author_type'), ('author_name')) AS f WHERE h.action = 'opened'",
+            moment,
+        )?
+    }
+    if tables.contains("documents") {
+        ensure_document_schema()?
+        let _ = Db.run("${INSERT_OPENING}SELECT ticket, ?, '', '', '', 'opened', json_object('document', 'DOC-' || seq, 'title', title) FROM documents WHERE ticket IN (SELECT number FROM tickets) ORDER BY seq", [moment.clone()])?
+        keep_opening_bodies()?
+    }
+    if tables.contains("attachments") {
+        ensure_attachment_schema()?
+        keep_opening_rows(
+            "SELECT ticket, ?, '', '', '', 'opened', json_object('attachment', 'ATT-' || seq, 'filename', filename) FROM attachments WHERE ticket IN (SELECT number FROM tickets) ORDER BY seq",
+            "SELECT h.seq, f.column1, 0, CASE f.column1 WHEN 'content_type' THEN a.content_type WHEN 'size' THEN CAST(a.size AS TEXT) ELSE a.sha256 END FROM ticket_history h JOIN attachments a ON a.seq = CAST(SUBSTR(json_extract(h.detail, '$$.attachment'), 5) AS INTEGER) CROSS JOIN (VALUES ('content_type'), ('size'), ('sha256')) AS f WHERE h.action = 'opened'",
+            moment,
+        )?
+    }
+}
+
+priv fn keep_opening_rows(entries: str, texts: str, moment: str) needs { Db } fails { StorageError } {
+    let _ = Db.run("$INSERT_OPENING$entries", [moment.clone()])?
+    let _ = Db.run("$INSERT_TEXT$texts", [])?
+}
+
+priv fn keep_opening_bodies() needs { Db } fails { StorageError } {
+    let longest = ledger_number("SELECT CAST(COALESCE(MAX(LENGTH(body)), 0) AS TEXT) FROM documents WHERE ticket <> ''", [])?
+    let part: u64 = 0
+    loop {
+        let _ = Db.run(
+            "${INSERT_TEXT}SELECT h.seq, 'body', CAST(? AS INTEGER), SUBSTR(d.body, CAST(? AS INTEGER), $TEXT_PART) FROM ticket_history h JOIN documents d ON d.seq = CAST(SUBSTR(json_extract(h.detail, '$$.document'), 5) AS INTEGER) WHERE h.action = 'opened' AND (CAST(? AS INTEGER) = 0 OR LENGTH(d.body) > CAST(? AS INTEGER))",
+            ["$part", "${part * TEXT_PART + 1}", "$part", "${part * TEXT_PART}"],
+        )?
+        part += 1
+        if part * TEXT_PART >= longest {
+            break
+        }
+    }
+}
+
+priv fn ledger_number(statement: str, params: [str]) -> u64 needs { Db } fails { StorageError } {
+    let rows = Db.run(statement, params)?
+    if rows.len() != 1 || rows[0].len() != 1 {
+        fail StorageError.Unreadable
+    }
+    stored_count(rows[0][0])?
+}
+
+priv fn record_change(
+    number: circular.lib.core.TicketNumber,
+    move before: Option<circular.lib.core.TicketState>,
+    move event: circular.lib.core.LedgerEvent,
+    move author: Option<circular.lib.core.HistoryAuthor>,
+) -> circular.lib.core.TicketState needs { Db } fails { StorageError } {
+    let after = try { circular.lib.core.TicketState.apply(move before, event.clone())? } catch {
+        circular.lib.core.LedgerError.TicketNotCreated => fail StorageError.Unreadable,
+        circular.lib.core.LedgerError.TicketAlreadyCreated => fail StorageError.Unreadable,
+        circular.lib.core.LedgerError.ItemAlreadyPresent => fail StorageError.Unreadable,
+        circular.lib.core.LedgerError.ItemMissing => fail StorageError.Unreadable,
+    }
+    let at = current_timestamp()?
+    let summary = circular.lib.core.HistoryEvent.of(event)
+    let seq = record_history(circular.lib.core.HistoryEntry { ticket: number.clone(), at, origin: .Change { author }, event: summary })?
+    keep_event_text(seq, event)?
+    after
+}
+
+priv fn ticket_only(ticket: circular.lib.core.Ticket) -> circular.lib.core.TicketState {
+    circular.lib.core.TicketState.restore(ticket.clone(), [], [], [], [])
+}
+
+priv fn existing_ticket(number: circular.lib.core.TicketNumber) -> circular.lib.core.Ticket needs { Db } fails { StorageError } {
+    try { stored_ticket(number.clone())? } catch {
+        UnknownTicket { .. } => fail StorageError.Unreadable,
+        StorageError.Failed => fail StorageError.Failed,
+        StorageError.TooLarge => fail StorageError.TooLarge,
+        StorageError.Unreadable => fail StorageError.Unreadable,
+    }
+}
+
+priv fn keep_event_text(seq: str, event: circular.lib.core.LedgerEvent) needs { Db } fails { StorageError } {
+    match event {
+        .TicketCreated { ticket } => {
+            let record = ticket_record(ticket)
+            keep_value(seq, "title", record.title)?
+            keep_value(seq, "description", record.description)?
+            keep_value(seq, "status", record.status)?
+            keep_value(seq, "project", record.project.clone() ?? "")?
+            keep_value(seq, "ticket_type", record.ticket_type.clone() ?? "")?
+            keep_value(seq, "priority", record.priority.clone() ?? "")?
+            keep_value(seq, "due_date", record.due_date.clone() ?? "")?
+            keep_value(seq, "score", score_column(record.score))?
+            keep_value(seq, "parent", record.parent.clone() ?? "")?
+        }
+        .TicketRevised { revision } => {
+            if circular.lib.core.TicketRevision.description(revision) is .Some(description) {
+                keep_value(seq, "description", circular.lib.core.TicketDescription.as_str(description).to_owned())?
+            }
+        }
+        .CommentAdded { comment } => {
+            let record = comment_record(comment)
+            let author = record.author.clone() ?? CallerRecord { kind: "", name: "" }
+            keep_value(seq, "body", record.body)?
+            keep_value(seq, "created_at", record.created_at)?
+            keep_value(seq, "updated_at", record.updated_at.clone() ?? "")?
+            keep_value(seq, "author_type", author.kind)?
+            keep_value(seq, "author_name", author.name)?
+        }
+        .CommentEdited { body, updated_at, .. } => {
+            keep_value(seq, "body", circular.lib.core.CommentBody.as_str(body).to_owned())?
+            keep_value(seq, "updated_at", circular.lib.core.CommentTimestamp.as_str(updated_at).to_owned())?
+        }
+        .DocumentAdded { content } => {
+            keep_body(seq, "body", circular.lib.core.DocumentBody.as_str(content.body).to_owned())?
+        }
+        .DocumentEdited { body, .. } => {
+            match body {
+                .Keep => (),
+                .Replace { body: replacement } => keep_body(seq, "replace", circular.lib.core.DocumentBody.as_str(replacement).to_owned())?,
+                .Append { body: addition } => keep_body(seq, "append", circular.lib.core.DocumentBody.as_str(addition).to_owned())?,
+            }
+        }
+        .AttachmentAdded { attachment } => {
+            let record = attachment_record(attachment)
+            keep_value(seq, "content_type", record.content_type)?
+            keep_value(seq, "size", "${record.size}")?
+            keep_value(seq, "sha256", record.sha256)?
+        }
+        .BlockerAdded { .. } | .BlockerRemoved { .. } | .CommentDeleted { .. } | .DocumentDeleted { .. } | .AttachmentDeleted { .. } => (),
+    }
+}
+
+priv fn keep_value(seq: str, name: str, value: str) needs { Db } fails { StorageError } {
+    let _ = Db.run("${INSERT_TEXT}VALUES (CAST(? AS INTEGER), ?, 0, ?)", [seq.clone(), name.clone(), value.clone()])?
+}
+
+priv fn keep_body(seq: str, name: str, value: str) needs { Db } fails { StorageError } {
+    let length = ledger_number("SELECT CAST(LENGTH(?) AS TEXT)", [value.clone()])?
+    let part: u64 = 0
+    loop {
+        let _ = Db.run(
+            "${INSERT_TEXT}VALUES (CAST(? AS INTEGER), ?, CAST(? AS INTEGER), SUBSTR(?, CAST(? AS INTEGER), $TEXT_PART))",
+            [seq.clone(), name.clone(), "$part", value.clone(), "${part * TEXT_PART + 1}"],
+        )?
+        part += 1
+        if part * TEXT_PART >= length {
+            break
+        }
+    }
+}
+
+priv fn kept_part(seq: str, name: str, part: u64) -> Option<str> needs { Db } fails { StorageError } {
+    let rows = Db.run(
+        "SELECT chunk FROM ticket_history_text WHERE seq = CAST(? AS INTEGER) AND name = ? AND part = CAST(? AS INTEGER)",
+        [seq.clone(), name.clone(), "$part"],
+    )?
+    if rows.is_empty() {
+        return .None
+    }
+    if rows[0].len() != 1 {
+        fail StorageError.Unreadable
+    }
+    .Some(rows[0][0].clone())
+}
+
+priv fn kept_text(seq: str, name: str) -> Option<str> needs { Db } fails { StorageError } {
+    let parts: Vec<str> = []
+    let part: u64 = 0
+    while kept_part(seq, name, part)? is .Some(chunk) {
+        parts.push(chunk.clone())
+        part += 1
+    }
+    if parts.is_empty() {
+        return .None
+    }
+    .Some(std.text.join(parts, ""))
+}
+
+priv fn kept(seq: str, name: str) -> str needs { Db } fails { StorageError } {
+    present(kept_text(seq, name)?)?
+}
+
+priv fn ledger_entries(number: circular.lib.core.TicketNumber) -> Vec<circular.lib.core.LedgerEntry> needs { Db } fails { StorageError } {
+    let entries: Vec<circular.lib.core.LedgerEntry> = []
+    let position = "0"
+    loop {
+        let rows = Db.run(
+            "SELECT CAST(seq AS TEXT), at, author_type, author_name, granted_by, action, detail FROM ticket_history WHERE ticket = ? AND seq > CAST(? AS INTEGER) ORDER BY seq ASC LIMIT $HISTORY_PAGE_SIZE",
+            [circular.lib.core.TicketNumber.to_str(number), position.clone()],
+        )?
+        if rows.is_empty() {
+            break
+        }
+        for row in rows {
+            if row.len() != 7 {
+                fail StorageError.Unreadable
+            }
+            position = row[0].clone()
+            let summary = stored_entry(number, row)?
+            let event = stored_ledger_event(number, position, summary.event)?
+            entries.push(circular.lib.core.LedgerEntry { origin: summary.origin.clone(), at: summary.at.clone(), event })
+        }
+    }
+    entries
+}
+
+priv fn stored_ledger_event(
+    number: circular.lib.core.TicketNumber,
+    seq: str,
+    summary: circular.lib.core.HistoryEvent,
+) -> circular.lib.core.LedgerEvent needs { Db } fails { StorageError } {
+    match summary {
+        .TicketCreated => .TicketCreated {
+            ticket: ticket_from_columns(
+                number.clone(),
+                [
+                    kept(seq, "title")?,
+                    kept(seq, "description")?,
+                    kept(seq, "status")?,
+                    kept(seq, "project")?,
+                    kept(seq, "ticket_type")?,
+                    kept(seq, "priority")?,
+                    kept(seq, "due_date")?,
+                    kept(seq, "score")?,
+                    kept(seq, "parent")?,
+                ],
+            )?,
+        },
+        .TicketChanged { changes } => {
+            let description: Option<circular.lib.core.TicketDescription> = if kept_text(seq, "description")? is .Some(text) {
+                .Some(stored_description(text)?)
+            } else {
+                .None
+            }
+            .TicketRevised { revision: present(circular.lib.core.TicketRevision.restore(changes.clone(), move description))? }
+        }
+        .BlockerAdded { blocker } => .BlockerAdded { blocker: blocker.clone() },
+        .BlockerRemoved { blocker } => .BlockerRemoved { blocker: blocker.clone() },
+        .CommentAdded { comment } => .CommentAdded {
+            comment: comment_from_columns(
+                comment.clone(),
+                circular.lib.core.TicketNumber.to_str(number),
+                [kept(seq, "body")?, kept(seq, "created_at")?, kept(seq, "updated_at")?, kept(seq, "author_type")?, kept(seq, "author_name")?],
+            )?,
+        },
+        .CommentEdited { comment } => .CommentEdited {
+            comment: comment.clone(),
+            body: stored_comment_body(kept(seq, "body")?)?,
+            updated_at: stored_timestamp(kept(seq, "updated_at")?)?,
+        },
+        .CommentDeleted { comment } => .CommentDeleted { comment: comment.clone() },
+        .DocumentAdded { document, title } => .DocumentAdded {
+            content: circular.lib.core.DocumentContent {
+                document: circular.lib.core.Document { id: document.clone(), title: title.clone(), owner: .Ticket { number: number.clone() } },
+                body: stored_body(kept(seq, "body")?)?,
+            },
+        },
+        .DocumentEdited { document, title } => {
+            let body: circular.lib.core.DocumentBodyChange = if kept_text(seq, "replace")? is .Some(text) {
+                .Replace { body: stored_body(text)? }
+            } else if kept_text(seq, "append")? is .Some(text) {
+                .Append { body: stored_body(text)? }
+            } else {
+                .Keep
+            }
+            .DocumentEdited { document: document.clone(), title: title.clone(), body }
+        }
+        .DocumentDeleted { document, title } => .DocumentDeleted { document: document.clone(), title: title.clone() },
+        .AttachmentAdded { attachment, filename } => .AttachmentAdded {
+            attachment: attachment_from_columns(
+                attachment.clone(),
+                [
+                    circular.lib.core.TicketNumber.to_str(number),
+                    circular.lib.core.AttachmentName.as_str(filename).to_owned(),
+                    kept(seq, "content_type")?,
+                    kept(seq, "size")?,
+                    kept(seq, "sha256")?,
+                ],
+            )?,
+        },
+        .AttachmentDeleted { attachment, filename } => .AttachmentDeleted { attachment: attachment.clone(), filename: filename.clone() },
+    }
+}
+
+priv fn stored_state(number: circular.lib.core.TicketNumber) -> Option<circular.lib.core.TicketState> needs { Db } fails { StorageError } {
+    let key = circular.lib.core.TicketNumber.to_str(number)
+    ensure_ticket_schema()?
+    ensure_blocker_schema()?
+    ensure_comment_schema()?
+    ensure_document_schema()?
+    ensure_attachment_schema()?
+    if Db.run("SELECT number FROM tickets WHERE number = ?", [key.clone()])?.is_empty() {
+        return .None
+    }
+    let ticket = existing_ticket(number)?
+    let blockers: Vec<circular.lib.core.TicketNumber> = []
+    for text in linked_numbers("SELECT blocker FROM ticket_blockers WHERE ticket = ?", key)? {
+        blockers.push(parsed_number(text)?)
+    }
+    let comments: Vec<circular.lib.core.Comment> = []
+    for seq in linked_numbers("SELECT CAST(seq AS TEXT) FROM comments WHERE ticket = ? ORDER BY seq", key)? {
+        comments.push(try { stored_comment(stored_comment_id(seq)?)? } catch {
+            UnknownComment { .. } => fail StorageError.Unreadable,
+            StorageError.Failed => fail StorageError.Failed,
+            StorageError.TooLarge => fail StorageError.TooLarge,
+            StorageError.Unreadable => fail StorageError.Unreadable,
+        })
+    }
+    let documents: Vec<circular.lib.core.DocumentContent> = []
+    for seq in linked_numbers("SELECT CAST(seq AS TEXT) FROM documents WHERE ticket = ? ORDER BY seq", key)? {
+        let document = try { stored_metadata(stored_id(seq)?)? } catch {
+            UnknownDocument { .. } => fail StorageError.Unreadable,
+            StorageError.Failed => fail StorageError.Failed,
+            StorageError.TooLarge => fail StorageError.TooLarge,
+            StorageError.Unreadable => fail StorageError.Unreadable,
+        }
+        documents.push(circular.lib.core.DocumentContent { document, body: stored_body(stored_body_text(seq)?)? })
+    }
+    let attachments: Vec<circular.lib.core.Attachment> = []
+    for seq in linked_numbers("SELECT CAST(seq AS TEXT) FROM attachments WHERE ticket = ? ORDER BY seq", key)? {
+        attachments.push(try { stored_attachment(stored_attachment_id(seq)?)? } catch {
+            UnknownAttachment { .. } => fail StorageError.Unreadable,
+            StorageError.Failed => fail StorageError.Failed,
+            StorageError.TooLarge => fail StorageError.TooLarge,
+            StorageError.Unreadable => fail StorageError.Unreadable,
+        })
+    }
+    .Some(circular.lib.core.TicketState.restore(move ticket, move blockers, move comments, move documents, move attachments))
+}
+
+priv fn stored_body_text(sequence: str) -> str needs { Db } fails { StorageError } {
+    let parts: Vec<str> = []
+    loop {
+        let start = parts.len() * TEXT_PART + 1
+        let rows = Db.run(
+            "SELECT SUBSTR(body, CAST(? AS INTEGER), $TEXT_PART) FROM documents WHERE seq = CAST(? AS INTEGER)",
+            ["$start", sequence.clone()],
+        )?
+        if rows.len() != 1 || rows[0].len() != 1 {
+            fail StorageError.Unreadable
+        }
+        if rows[0][0].is_empty() {
+            break
+        }
+        parts.push(rows[0][0].clone())
+    }
+    std.text.join(parts, "")
+}
+
+priv fn stored_body(text: str) -> circular.lib.core.DocumentBody fails { StorageError } {
+    try { circular.lib.core.DocumentBody.parse(text)? } catch {
+        circular.lib.core.DocumentBodyError.ContainsNul => fail StorageError.Unreadable,
+    }
+}
+
+priv fn stored_comment_body(text: str) -> circular.lib.core.CommentBody fails { StorageError } {
+    try { circular.lib.core.CommentBody.parse(text)? } catch {
+        circular.lib.core.CommentBodyError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.CommentBodyError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.CommentBodyError.ContainsNul => fail StorageError.Unreadable,
+    }
+}
+
+priv fn stored_description(text: str) -> circular.lib.core.TicketDescription fails { StorageError } {
+    try { circular.lib.core.TicketDescription.parse(text)? } catch {
+        circular.lib.core.TicketDescriptionError.TooLong => fail StorageError.Unreadable,
+    }
+}

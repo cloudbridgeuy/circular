@@ -45,6 +45,7 @@ pub struct Score {
     priv points: u64
 }
 
+@derive(Eq, Show)
 pub struct Ticket {
     pub number: TicketNumber
     pub title: TicketTitle

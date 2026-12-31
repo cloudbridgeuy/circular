@@ -1,0 +1,175 @@
+namespace circular.lib.core
+
+@derive(Eq, Show)
+pub enum HistoryAuthor {
+    User { name: CallerName }
+    Persona { kind: PersonaKind, name: PersonaName, granted_by: CallerName }
+}
+
+@derive(Eq, Show)
+pub struct Shift<T> {
+    priv was: T
+    priv now: T
+}
+
+@derive(Eq, Show)
+pub enum FieldChange {
+    Title { shift: Shift<TicketTitle> }
+    Description
+    Status { shift: Shift<TicketStatus> }
+    Project { shift: Shift<Option<ProjectKey>> }
+    TicketType { shift: Shift<Option<TicketTypeName>> }
+    Priority { shift: Shift<Option<Priority>> }
+    DueDate { shift: Shift<Option<DueDate>> }
+    Score { shift: Shift<Option<Score>> }
+    Parent { shift: Shift<Option<TicketNumber>> }
+}
+
+@derive(Eq, Show)
+pub struct TicketChanges {
+    priv fields: Vec<FieldChange>
+}
+
+@derive(Eq, Show)
+pub enum HistoryEvent {
+    TicketCreated
+    TicketChanged { changes: TicketChanges }
+    BlockerAdded { blocker: TicketNumber }
+    BlockerRemoved { blocker: TicketNumber }
+    CommentAdded { comment: CommentId }
+    CommentEdited { comment: CommentId }
+    CommentDeleted { comment: CommentId }
+    DocumentAdded { document: DocumentId, title: DocumentTitle }
+    DocumentEdited { document: DocumentId, title: DocumentTitle }
+    DocumentDeleted { document: DocumentId, title: DocumentTitle }
+    AttachmentAdded { attachment: AttachmentId, filename: AttachmentName }
+    AttachmentDeleted { attachment: AttachmentId, filename: AttachmentName }
+}
+
+@derive(Eq, Show)
+pub struct HistoryEntry {
+    pub ticket: TicketNumber
+    pub at: CommentTimestamp
+    pub origin: LedgerOrigin
+    pub event: HistoryEvent
+}
+
+@derive(Eq, Show)
+pub struct HistoryCursor {
+    priv seq: u64
+}
+
+@derive(Copy, Show)
+pub enum HistoryCursorError {
+    Malformed
+}
+
+pub fn HistoryAuthor.of_persona(persona: Persona) -> HistoryAuthor {
+    .Persona { kind: persona.kind, name: persona.name.clone(), granted_by: persona.granted_by.clone() }
+}
+
+pub fn HistoryEvent.of(event: LedgerEvent) -> HistoryEvent {
+    match event {
+        .TicketCreated { .. } => .TicketCreated,
+        .TicketRevised { revision } => .TicketChanged { changes: revision.changes.clone() },
+        .BlockerAdded { blocker } => .BlockerAdded { blocker: blocker.clone() },
+        .BlockerRemoved { blocker } => .BlockerRemoved { blocker: blocker.clone() },
+        .CommentAdded { comment } => .CommentAdded { comment: comment.id.clone() },
+        .CommentEdited { comment, .. } => .CommentEdited { comment: comment.clone() },
+        .CommentDeleted { comment } => .CommentDeleted { comment: comment.clone() },
+        .DocumentAdded { content } => .DocumentAdded { document: content.document.id.clone(), title: content.document.title.clone() },
+        .DocumentEdited { document, title, .. } => .DocumentEdited { document: document.clone(), title: title.clone() },
+        .DocumentDeleted { document, title } => .DocumentDeleted { document: document.clone(), title: title.clone() },
+        .AttachmentAdded { attachment } => .AttachmentAdded { attachment: attachment.id.clone(), filename: attachment.name.clone() },
+        .AttachmentDeleted { attachment, filename } => .AttachmentDeleted { attachment: attachment.clone(), filename: filename.clone() },
+    }
+}
+
+pub fn Shift.between<T: Eq + std.Clone>(move was: T, move now: T) -> Option<Shift<T>> {
+    if was == now {
+        return .None
+    }
+    .Some(Shift { was, now })
+}
+
+pub fn Shift.was<T>(shift: Shift<T>) -> view T {
+    shift.was
+}
+
+pub fn Shift.now<T>(shift: Shift<T>) -> view T {
+    shift.now
+}
+
+pub fn TicketChanges.between(old: Ticket, new: Ticket) -> Option<TicketChanges> {
+    let fields: Vec<FieldChange> = []
+    if Shift.between(old.title.clone(), new.title.clone()) is .Some(shift) {
+        fields.push(.Title { shift: shift.clone() })
+    }
+    if old.description != new.description {
+        fields.push(.Description)
+    }
+    if Shift.between(old.status, new.status) is .Some(shift) {
+        fields.push(.Status { shift: shift.clone() })
+    }
+    if Shift.between(old.project.clone(), new.project.clone()) is .Some(shift) {
+        fields.push(.Project { shift: shift.clone() })
+    }
+    if Shift.between(old.ticket_type.clone(), new.ticket_type.clone()) is .Some(shift) {
+        fields.push(.TicketType { shift: shift.clone() })
+    }
+    if Shift.between(old.priority, new.priority) is .Some(shift) {
+        fields.push(.Priority { shift: shift.clone() })
+    }
+    if Shift.between(old.due_date, new.due_date) is .Some(shift) {
+        fields.push(.DueDate { shift: shift.clone() })
+    }
+    if Shift.between(old.score, new.score) is .Some(shift) {
+        fields.push(.Score { shift: shift.clone() })
+    }
+    if Shift.between(old.parent.clone(), new.parent.clone()) is .Some(shift) {
+        fields.push(.Parent { shift: shift.clone() })
+    }
+    TicketChanges.restore(move fields)
+}
+
+pub fn TicketChanges.restore(move fields: Vec<FieldChange>) -> Option<TicketChanges> {
+    if fields.is_empty() {
+        return .None
+    }
+    .Some(TicketChanges { fields })
+}
+
+pub fn TicketChanges.fields(changes: TicketChanges) -> view Vec<FieldChange> {
+    changes.fields
+}
+
+pub fn HistoryCursor.parse(raw: str) -> HistoryCursor fails { HistoryCursorError } {
+    let parts = raw.split("-")
+    if parts.len() != 2 || std.text.ascii_lower_str(parts[0]) != "his" {
+        fail HistoryCursorError.Malformed
+    }
+    for i in 0..parts[1].len() {
+        if !std.text.is_ascii_digit(parts[1].byte(i)) {
+            fail HistoryCursorError.Malformed
+        }
+    }
+    try {
+        let seq = std.num.parse_u64(parts[1])?
+        if seq == 0 {
+            fail HistoryCursorError.Malformed
+        }
+        HistoryCursor { seq }
+    } catch {
+        std.Malformed { .. } => fail HistoryCursorError.Malformed,
+        std.Overflow { .. } => fail HistoryCursorError.Malformed,
+        HistoryCursorError.Malformed => fail HistoryCursorError.Malformed,
+    }
+}
+
+pub fn HistoryCursor.seq(cursor: HistoryCursor) -> u64 {
+    cursor.seq
+}
+
+pub fn HistoryCursor.to_str(cursor: HistoryCursor) -> str {
+    "HIS-${cursor.seq}"
+}

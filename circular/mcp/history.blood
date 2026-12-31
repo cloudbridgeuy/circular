@@ -1,0 +1,481 @@
+namespace circular.mcp
+
+priv const HISTORY_PAGE_SIZE: u64 = 7
+
+@derive(std.Json)
+priv struct HistoryFilter {
+    ticket: str
+    after: Option<str>
+}
+
+@derive(std.Json)
+priv struct AuthorRecord {
+    @std.Json(rename: "type")
+    kind: str
+    name: str
+    @std.Json(omit_empty)
+    granted_by: Option<str>
+}
+
+@derive(std.Json)
+priv struct ChangeRecord {
+    field: str
+    @std.Json(omit_empty)
+    old: Option<str>
+    @std.Json(omit_empty)
+    new: Option<str>
+}
+
+@derive(std.Json)
+priv struct HistoryDetail {
+    @std.Json(omit_empty)
+    changes: Option<Vec<ChangeRecord>>
+    @std.Json(omit_empty)
+    blocker: Option<str>
+    @std.Json(omit_empty)
+    comment: Option<str>
+    @std.Json(omit_empty)
+    document: Option<str>
+    @std.Json(omit_empty)
+    title: Option<str>
+    @std.Json(omit_empty)
+    attachment: Option<str>
+    @std.Json(omit_empty)
+    filename: Option<str>
+}
+
+@derive(std.Json)
+priv struct HistoryRecord {
+    at: str
+    @std.Json(omit_empty)
+    author: Option<AuthorRecord>
+    action: str
+    @std.Json(omit_empty)
+    changes: Option<Vec<ChangeRecord>>
+    @std.Json(omit_empty)
+    blocker: Option<str>
+    @std.Json(omit_empty)
+    comment: Option<str>
+    @std.Json(omit_empty)
+    document: Option<str>
+    @std.Json(omit_empty)
+    title: Option<str>
+    @std.Json(omit_empty)
+    attachment: Option<str>
+    @std.Json(omit_empty)
+    filename: Option<str>
+}
+
+@derive(std.Json)
+priv struct HistoryList {
+    ticket: str
+    entries: Vec<HistoryRecord>
+    @std.Json(omit_empty)
+    after: Option<str>
+}
+
+priv fn run_history_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
+    try { list_ticket_history(call)? } catch {
+        circular.lib.core.TicketNumberError.Malformed => refusal("a ticket number looks like BLD-1"),
+        circular.lib.core.HistoryCursorError.Malformed => refusal("list_ticket_history: after must be the after value of a previous reply"),
+        UnknownTicket { number } => refusal("ticket ${circular.lib.core.TicketNumber.to_str(number)} does not exist"),
+        StorageError.Failed => refusal("storage failed"),
+        StorageError.TooLarge => refusal("the stored history is too large to read"),
+        StorageError.Unreadable => refusal("the stored history is unreadable"),
+        std.json.Bad { .. } => refusal("list_ticket_history needs a string ticket and a string after value"),
+        mcp.Error { .. } => refusal("the result could not be encoded"),
+    }
+}
+
+priv fn list_ticket_history(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+    std.json.Bad,
+    circular.lib.core.TicketNumberError,
+    circular.lib.core.HistoryCursorError,
+    UnknownTicket,
+    StorageError,
+    mcp.Error,
+} {
+    let arguments = call.decode<HistoryFilter>()?
+    let ticket = circular.lib.core.TicketNumber.parse(arguments.ticket)?
+    let position: u64 = if arguments.after is .Some(raw) {
+        circular.lib.core.HistoryCursor.seq(circular.lib.core.HistoryCursor.parse(raw)?)
+    } else {
+        0
+    }
+    if owning_tickets(circular.lib.core.DocumentOwner.Ticket { number: ticket.clone() })?.is_empty() {
+        fail UnknownTicket { number: ticket.clone() }
+    }
+    let rows = Db.run(
+        "SELECT CAST(seq AS TEXT), at, author_type, author_name, granted_by, action, detail FROM ticket_history WHERE ticket = ? AND seq > CAST(? AS INTEGER) ORDER BY seq ASC LIMIT ${HISTORY_PAGE_SIZE + 1}",
+        [circular.lib.core.TicketNumber.to_str(ticket), "$position"],
+    )?
+    let entries: Vec<HistoryRecord> = []
+    let last = ""
+    let after: Option<str> = .None
+    for row in rows {
+        if row.len() != 7 {
+            fail StorageError.Unreadable
+        }
+        if entries.len() == HISTORY_PAGE_SIZE {
+            after = .Some(circular.lib.core.HistoryCursor.to_str(stored_cursor(last)?))
+            break
+        }
+        last = row[0].clone()
+        entries.push(history_record(stored_entry(ticket, row)?))
+    }
+    mcp.Tool.Result.structured(HistoryList { ticket: circular.lib.core.TicketNumber.to_str(ticket), entries, after })?
+}
+
+priv fn record_history(entry: circular.lib.core.HistoryEntry) -> str needs { Db } fails { StorageError } {
+    let record = history_record(entry)
+    let stored_as = record.author.clone() ?? AuthorRecord { kind: "", name: "", granted_by: .None }
+    let detail = HistoryDetail {
+        changes: record.changes.clone(),
+        blocker: record.blocker.clone(),
+        comment: record.comment.clone(),
+        document: record.document.clone(),
+        title: record.title.clone(),
+        attachment: record.attachment.clone(),
+        filename: record.filename.clone(),
+    }
+    let rows = Db.run(
+        "INSERT INTO ticket_history (ticket, at, author_type, author_name, granted_by, action, detail) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING CAST(seq AS TEXT)",
+        [
+            circular.lib.core.TicketNumber.to_str(entry.ticket),
+            record.at.clone(),
+            stored_as.kind.clone(),
+            stored_as.name.clone(),
+            stored_as.granted_by.clone() ?? "",
+            record.action.clone(),
+            std.json.encode(detail),
+        ],
+    )?
+    if rows.len() != 1 || rows[0].len() != 1 {
+        fail StorageError.Unreadable
+    }
+    rows[0][0].clone()
+}
+
+priv fn ensure_history_schema() needs { Db } fails { StorageError } {
+    let _ = Db.run("CREATE TABLE IF NOT EXISTS ticket_history (seq INTEGER PRIMARY KEY AUTOINCREMENT, ticket TEXT NOT NULL, at TEXT NOT NULL, author_type TEXT NOT NULL, author_name TEXT NOT NULL, granted_by TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL)", [])?
+    let _ = Db.run("CREATE INDEX IF NOT EXISTS ticket_history_by_ticket ON ticket_history (ticket, seq)", [])?
+}
+
+priv fn history_record(entry: circular.lib.core.HistoryEntry) -> HistoryRecord {
+    let record = HistoryRecord {
+        at: circular.lib.core.CommentTimestamp.as_str(entry.at).to_owned(),
+        author: .None,
+        action: "created",
+        changes: .None,
+        blocker: .None,
+        comment: .None,
+        document: .None,
+        title: .None,
+        attachment: .None,
+        filename: .None,
+    }
+    match entry.event {
+        .TicketCreated => (),
+        .TicketChanged { changes } => {
+            record.action = "changed"
+            record.changes = .Some([change_record(change) for change in circular.lib.core.TicketChanges.fields(changes)])
+        }
+        .BlockerAdded { blocker } => {
+            record.action = "blocker_added"
+            record.blocker = .Some(circular.lib.core.TicketNumber.to_str(blocker))
+        }
+        .BlockerRemoved { blocker } => {
+            record.action = "blocker_removed"
+            record.blocker = .Some(circular.lib.core.TicketNumber.to_str(blocker))
+        }
+        .CommentAdded { comment } => {
+            record.action = "comment_added"
+            record.comment = .Some(circular.lib.core.CommentId.to_str(comment))
+        }
+        .CommentEdited { comment } => {
+            record.action = "comment_edited"
+            record.comment = .Some(circular.lib.core.CommentId.to_str(comment))
+        }
+        .CommentDeleted { comment } => {
+            record.action = "comment_deleted"
+            record.comment = .Some(circular.lib.core.CommentId.to_str(comment))
+        }
+        .DocumentAdded { document, title } => {
+            record.action = "document_added"
+            record.document = .Some(circular.lib.core.DocumentId.to_str(document))
+            record.title = .Some(circular.lib.core.DocumentTitle.as_str(title).to_owned())
+        }
+        .DocumentEdited { document, title } => {
+            record.action = "document_edited"
+            record.document = .Some(circular.lib.core.DocumentId.to_str(document))
+            record.title = .Some(circular.lib.core.DocumentTitle.as_str(title).to_owned())
+        }
+        .DocumentDeleted { document, title } => {
+            record.action = "document_deleted"
+            record.document = .Some(circular.lib.core.DocumentId.to_str(document))
+            record.title = .Some(circular.lib.core.DocumentTitle.as_str(title).to_owned())
+        }
+        .AttachmentAdded { attachment, filename } => {
+            record.action = "attachment_added"
+            record.attachment = .Some(circular.lib.core.AttachmentId.to_str(attachment))
+            record.filename = .Some(circular.lib.core.AttachmentName.as_str(filename).to_owned())
+        }
+        .AttachmentDeleted { attachment, filename } => {
+            record.action = "attachment_deleted"
+            record.attachment = .Some(circular.lib.core.AttachmentId.to_str(attachment))
+            record.filename = .Some(circular.lib.core.AttachmentName.as_str(filename).to_owned())
+        }
+    }
+    match entry.origin {
+        .Opening => {
+            record.action = "opened"
+        }
+        .Change { author } => {
+            if author is .Some(changer) {
+                record.author = .Some(author_record(changer))
+            }
+        }
+    }
+    record
+}
+
+priv fn author_record(author: circular.lib.core.HistoryAuthor) -> AuthorRecord {
+    match author {
+        .User { name } => AuthorRecord { kind: "user", name: circular.lib.core.CallerName.as_str(name).to_owned(), granted_by: .None },
+        .Persona { kind, name, granted_by } => AuthorRecord {
+            kind: circular.lib.core.PersonaKind.as_str(kind),
+            name: circular.lib.core.PersonaName.as_str(name).to_owned(),
+            granted_by: .Some(circular.lib.core.CallerName.as_str(granted_by).to_owned()),
+        },
+    }
+}
+
+priv fn change_record(change: circular.lib.core.FieldChange) -> ChangeRecord {
+    match change {
+        .Title { shift } => field_record(
+            "title",
+            .Some(circular.lib.core.TicketTitle.as_str(circular.lib.core.Shift.was(shift)).to_owned()),
+            .Some(circular.lib.core.TicketTitle.as_str(circular.lib.core.Shift.now(shift)).to_owned()),
+        ),
+        .Description => field_record("description", .None, .None),
+        .Status { shift } => field_record(
+            "status",
+            .Some(circular.lib.core.TicketStatus.to_str(circular.lib.core.Shift.was(shift))),
+            .Some(circular.lib.core.TicketStatus.to_str(circular.lib.core.Shift.now(shift))),
+        ),
+        .Project { shift } => field_record(
+            "project",
+            project_key_text(circular.lib.core.Shift.was(shift)),
+            project_key_text(circular.lib.core.Shift.now(shift)),
+        ),
+        .TicketType { shift } => field_record(
+            "ticket_type",
+            type_name_text(circular.lib.core.Shift.was(shift)),
+            type_name_text(circular.lib.core.Shift.now(shift)),
+        ),
+        .Priority { shift } => field_record(
+            "priority",
+            priority_text(circular.lib.core.Shift.was(shift)),
+            priority_text(circular.lib.core.Shift.now(shift)),
+        ),
+        .DueDate { shift } => field_record(
+            "due_date",
+            due_date_text(circular.lib.core.Shift.was(shift)),
+            due_date_text(circular.lib.core.Shift.now(shift)),
+        ),
+        .Score { shift } => field_record(
+            "score",
+            score_text(circular.lib.core.Shift.was(shift)),
+            score_text(circular.lib.core.Shift.now(shift)),
+        ),
+        .Parent { shift } => field_record(
+            "parent",
+            parent_text(circular.lib.core.Shift.was(shift)),
+            parent_text(circular.lib.core.Shift.now(shift)),
+        ),
+    }
+}
+
+priv fn field_record(field: str, move old: Option<str>, move new: Option<str>) -> ChangeRecord {
+    ChangeRecord { field: field.clone(), old, new }
+}
+
+priv fn score_text(score: Option<circular.lib.core.Score>) -> Option<str> {
+    if score is .Some(value) {
+        .Some("${circular.lib.core.Score.points(value)}")
+    } else {
+        .None
+    }
+}
+
+priv fn stored_cursor(sequence: str) -> circular.lib.core.HistoryCursor fails { StorageError } {
+    try { circular.lib.core.HistoryCursor.parse("HIS-$sequence")? } catch {
+        circular.lib.core.HistoryCursorError.Malformed => fail StorageError.Unreadable,
+    }
+}
+
+priv fn stored_entry(ticket: circular.lib.core.TicketNumber, row: [str]) -> circular.lib.core.HistoryEntry fails { StorageError } {
+    let at = stored_timestamp(row[1])?
+    let origin: circular.lib.core.LedgerOrigin = if row[5] == "opened" {
+        .Opening
+    } else {
+        .Change { author: stored_history_author(row[2], row[3], row[4])? }
+    }
+    let event = stored_event(row[5], row[6])?
+    circular.lib.core.HistoryEntry { ticket: ticket.clone(), at, origin, event }
+}
+
+priv fn stored_history_author(kind: str, name: str, granted_by: str) -> Option<circular.lib.core.HistoryAuthor> fails { StorageError } {
+    if kind.is_empty() {
+        return .None
+    }
+    try {
+        if kind == "user" {
+            .Some(.User { name: circular.lib.core.CallerName.parse(name)? })
+        } else {
+            .Some(.Persona {
+                kind: circular.lib.core.PersonaKind.parse(kind)?,
+                name: circular.lib.core.PersonaName.parse(name)?,
+                granted_by: circular.lib.core.CallerName.parse(granted_by)?,
+            })
+        }
+    } catch {
+        circular.lib.core.PersonaKindError.Unknown => fail StorageError.Unreadable,
+        circular.lib.core.PersonaNameError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.PersonaNameError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.PersonaNameError.ContainsNul => fail StorageError.Unreadable,
+        circular.lib.core.CallerNameError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.CallerNameError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.CallerNameError.ContainsNul => fail StorageError.Unreadable,
+    }
+}
+
+priv fn stored_event(action: str, detail: str) -> circular.lib.core.HistoryEvent fails { StorageError } {
+    try {
+        let found = std.json.decode_bytes<HistoryDetail>(std.bytes.of_str(detail))?
+        let kind = if action == "opened" { opened_action(found) } else { action.clone() }
+        if kind == "created" {
+            .TicketCreated
+        } else if kind == "changed" {
+            let fields: Vec<circular.lib.core.FieldChange> = []
+            for change in present(found.changes.clone())? {
+                fields.push(stored_change(change)?)
+            }
+            let .Some(changes) = circular.lib.core.TicketChanges.restore(move fields) else {
+                fail StorageError.Unreadable
+            }
+            .TicketChanged { changes }
+        } else if kind == "blocker_added" {
+            .BlockerAdded { blocker: parsed_number(present(found.blocker.clone())?)? }
+        } else if kind == "blocker_removed" {
+            .BlockerRemoved { blocker: parsed_number(present(found.blocker.clone())?)? }
+        } else if kind == "comment_added" {
+            .CommentAdded { comment: circular.lib.core.CommentId.parse(present(found.comment.clone())?)? }
+        } else if kind == "comment_edited" {
+            .CommentEdited { comment: circular.lib.core.CommentId.parse(present(found.comment.clone())?)? }
+        } else if kind == "comment_deleted" {
+            .CommentDeleted { comment: circular.lib.core.CommentId.parse(present(found.comment.clone())?)? }
+        } else if kind == "document_added" {
+            .DocumentAdded { document: circular.lib.core.DocumentId.parse(present(found.document.clone())?)?, title: stored_title(present(found.title.clone())?)? }
+        } else if kind == "document_edited" {
+            .DocumentEdited { document: circular.lib.core.DocumentId.parse(present(found.document.clone())?)?, title: stored_title(present(found.title.clone())?)? }
+        } else if kind == "document_deleted" {
+            .DocumentDeleted { document: circular.lib.core.DocumentId.parse(present(found.document.clone())?)?, title: stored_title(present(found.title.clone())?)? }
+        } else if kind == "attachment_added" {
+            .AttachmentAdded { attachment: circular.lib.core.AttachmentId.parse(present(found.attachment.clone())?)?, filename: circular.lib.core.AttachmentName.parse(present(found.filename.clone())?)? }
+        } else if kind == "attachment_deleted" {
+            .AttachmentDeleted { attachment: circular.lib.core.AttachmentId.parse(present(found.attachment.clone())?)?, filename: circular.lib.core.AttachmentName.parse(present(found.filename.clone())?)? }
+        } else {
+            fail StorageError.Unreadable
+        }
+    } catch {
+        std.json.Bad { .. } => fail StorageError.Unreadable,
+        circular.lib.core.CommentIdError.Malformed => fail StorageError.Unreadable,
+        circular.lib.core.DocumentIdError.Malformed => fail StorageError.Unreadable,
+        circular.lib.core.AttachmentIdError.Malformed => fail StorageError.Unreadable,
+        circular.lib.core.AttachmentNameError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.AttachmentNameError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.AttachmentNameError.ForbiddenCharacter => fail StorageError.Unreadable,
+        StorageError.Failed => fail StorageError.Failed,
+        StorageError.TooLarge => fail StorageError.TooLarge,
+        StorageError.Unreadable => fail StorageError.Unreadable,
+    }
+}
+
+priv fn opened_action(found: HistoryDetail) -> str {
+    if found.blocker.is_some() {
+        "blocker_added"
+    } else if found.comment.is_some() {
+        "comment_added"
+    } else if found.document.is_some() {
+        "document_added"
+    } else if found.attachment.is_some() {
+        "attachment_added"
+    } else {
+        "created"
+    }
+}
+
+priv fn present<T: std.Clone>(value: Option<T>) -> T fails { StorageError } {
+    let .Some(found) = value else {
+        fail StorageError.Unreadable
+    }
+    found.clone()
+}
+
+priv fn stored_change(change: ChangeRecord) -> circular.lib.core.FieldChange fails { StorageError } {
+    try {
+        if change.field == "title" {
+            .Title { shift: present(circular.lib.core.Shift.between(
+                circular.lib.core.TicketTitle.parse(present(change.old.clone())?)?,
+                circular.lib.core.TicketTitle.parse(present(change.new.clone())?)?,
+            ))? }
+        } else if change.field == "description" {
+            .Description
+        } else if change.field == "status" {
+            .Status { shift: present(circular.lib.core.Shift.between(
+                circular.lib.core.TicketStatus.parse(present(change.old.clone())?)?,
+                circular.lib.core.TicketStatus.parse(present(change.new.clone())?)?,
+            ))? }
+        } else if change.field == "project" {
+            .Project { shift: present(circular.lib.core.Shift.between(
+                stored_assignment(change.old.clone() ?? "")?,
+                stored_assignment(change.new.clone() ?? "")?,
+            ))? }
+        } else if change.field == "ticket_type" {
+            .TicketType { shift: present(circular.lib.core.Shift.between(
+                stored_type(change.old.clone() ?? "")?,
+                stored_type(change.new.clone() ?? "")?,
+            ))? }
+        } else if change.field == "priority" {
+            .Priority { shift: present(circular.lib.core.Shift.between(
+                stored_priority(change.old.clone() ?? "")?,
+                stored_priority(change.new.clone() ?? "")?,
+            ))? }
+        } else if change.field == "due_date" {
+            .DueDate { shift: present(circular.lib.core.Shift.between(
+                stored_due_date(change.old.clone() ?? "")?,
+                stored_due_date(change.new.clone() ?? "")?,
+            ))? }
+        } else if change.field == "score" {
+            .Score { shift: present(circular.lib.core.Shift.between(
+                stored_score(change.old.clone() ?? "")?,
+                stored_score(change.new.clone() ?? "")?,
+            ))? }
+        } else if change.field == "parent" {
+            .Parent { shift: present(circular.lib.core.Shift.between(
+                stored_parent(change.old.clone() ?? "")?,
+                stored_parent(change.new.clone() ?? "")?,
+            ))? }
+        } else {
+            fail StorageError.Unreadable
+        }
+    } catch {
+        circular.lib.core.TicketTitleError.Blank => fail StorageError.Unreadable,
+        circular.lib.core.TicketTitleError.TooLong => fail StorageError.Unreadable,
+        circular.lib.core.TicketStatusError.Unknown => fail StorageError.Unreadable,
+        StorageError.Failed => fail StorageError.Failed,
+        StorageError.TooLarge => fail StorageError.TooLarge,
+        StorageError.Unreadable => fail StorageError.Unreadable,
+    }
+}
