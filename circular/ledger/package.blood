@@ -1,0 +1,7 @@
+Package {
+    name: "circular.ledger"
+    caps: []
+    deps: [
+        Dep { name: "circular.lib.core", caps: [] }
+    ]
+}

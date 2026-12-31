@@ -27,12 +27,12 @@ priv struct UnknownTeam {
     key: circular.lib.core.TeamKey
 }
 
-priv fn run_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
+priv fn run_tool(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } {
     try {
         match call.name {
-            "create_team" => create_team(call)?,
+            "create_team" => create_team(call, stamp)?,
             "get_team" => get_team(call)?,
-            "update_team" => update_team(call)?,
+            "update_team" => update_team(call, stamp)?,
             _ => list_teams(call)?,
         }
     } catch {
@@ -60,7 +60,7 @@ priv fn refusal(message: str) -> mcp.Tool.Result {
     mcp.Tool.Result.error(message.clone())
 }
 
-priv fn create_team(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn create_team(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TeamKeyError,
     circular.lib.core.TeamNameError,
@@ -74,7 +74,8 @@ priv fn create_team(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
     ensure_schema()?
     let holders = stored_teams("SELECT key, name FROM teams WHERE key = ?", [circular.lib.core.TeamKey.as_str(key).to_owned()])?
     let team = circular.lib.core.Team.create(move key, move name, holders)?
-    let record = record_of(team)
+    let after = record_event(circular.lib.core.LedgerState.empty(), .Team { key: team.key, event: .Created { name: team.name } }, stamp)?
+    let record = record_of(after.teams[0])
     let _ = Db.run("INSERT INTO teams (key, name) VALUES (?, ?)", [record.key.clone(), record.name.clone()])?
     mcp.Tool.Result.structured(record)?
 }
@@ -93,7 +94,7 @@ priv fn get_team(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
     mcp.Tool.Result.structured(record_of(team))?
 }
 
-priv fn update_team(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn update_team(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TeamKeyError,
     circular.lib.core.TeamNameError,
@@ -106,8 +107,12 @@ priv fn update_team(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
     let name = circular.lib.core.TeamName.parse(arguments.name)?
     ensure_schema()?
     let stored = stored_team(move key)?
-    let team = circular.lib.core.Team.rename(move stored, move name)
-    let record = record_of(team)
+    let .Some(shift) = circular.lib.core.Shift.between(stored.name.clone(), name) else {
+        return mcp.Tool.Result.structured(record_of(stored))?
+    }
+    let before = circular.lib.core.LedgerState { teams: [stored.clone()], ..circular.lib.core.LedgerState.empty() }
+    let after = record_event(move before, .Team { key: stored.key, event: .Renamed { shift } }, stamp)?
+    let record = record_of(after.teams[0])
     let _ = Db.run("UPDATE teams SET name = ? WHERE key = ?", [record.name.clone(), record.key.clone()])?
     mcp.Tool.Result.structured(record)?
 }

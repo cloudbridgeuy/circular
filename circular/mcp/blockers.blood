@@ -18,11 +18,11 @@ priv struct BlockerList {
     blocks: Vec<str>
 }
 
-priv fn run_blocker_tool(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } {
+priv fn run_blocker_tool(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } {
     try {
         match call.name {
-            "add_blocker" => add_blocker(call, move author)?,
-            "remove_blocker" => remove_blocker(call, move author)?,
+            "add_blocker" => add_blocker(call, stamp)?,
+            "remove_blocker" => remove_blocker(call, stamp)?,
             _ => list_blockers(call)?,
         }
     } catch {
@@ -41,7 +41,7 @@ priv fn run_blocker_tool(call: mcp.Tool.Call, move author: Option<circular.lib.c
     }
 }
 
-priv fn add_blocker(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
+priv fn add_blocker(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TicketNumberError,
     circular.lib.core.BlockerError,
@@ -68,12 +68,12 @@ priv fn add_blocker(call: mcp.Tool.Call, move author: Option<circular.lib.core.H
     )?
     if !inserted.is_empty() {
         let before = ticket_only(existing_ticket(added.from)?)
-        let _ = record_change(added.from, .Some(before), .BlockerAdded { blocker: added.to.clone() }, move author)?
+        let _ = record_change(added.from, .Some(before), .BlockerAdded { blocker: added.to.clone() }, stamp)?
     }
     mcp.Tool.Result.structured(link)?
 }
 
-priv fn remove_blocker(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
+priv fn remove_blocker(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TicketNumberError,
     circular.lib.core.BlockerError,
@@ -96,7 +96,7 @@ priv fn remove_blocker(call: mcp.Tool.Call, move author: Option<circular.lib.cor
         fail circular.lib.core.BlockerError.NotBlocked { ticket, blocker }
     }
     let before = circular.lib.core.TicketState.restore(existing_ticket(ticket)?, [blocker.clone()], [], [], [])
-    let _ = record_change(ticket, .Some(before), .BlockerRemoved { blocker: blocker.clone() }, move author)?
+    let _ = record_change(ticket, .Some(before), .BlockerRemoved { blocker: blocker.clone() }, stamp)?
     let _ = Db.run(
         "DELETE FROM ticket_blockers WHERE ticket = ? AND blocker = ?",
         [link.ticket.clone(), link.blocker.clone()],

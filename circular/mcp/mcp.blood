@@ -118,7 +118,7 @@ priv fn admit(move verified: VerifiedCaller) -> Actor needs { Db } fails { circu
 priv fn tool_effect(name: str) -> circular.lib.core.Effect {
     match name {
         "get_team" | "list_teams" | "get_ticket" | "list_tickets" | "get_project" | "list_projects" | "list_ticket_types" => .Reads,
-        "get_document" | "list_documents" | "list_comments" | "list_blockers" | "completion_graph" | "list_attachments" | "get_attachment" | "list_ticket_history" => .Reads,
+        "get_document" | "list_documents" | "list_comments" | "list_blockers" | "completion_graph" | "list_attachments" | "get_attachment" | "list_history" => .Reads,
         _ => .Changes,
     }
 }
@@ -150,7 +150,7 @@ priv fn serve(request: [u8], move actor: Actor) -> Vec<u8> needs { Db } fails { 
                 let result = try {
                     circular.lib.core.Access.require(actor.access, tool_effect(call.name))?
                     ensure_ledger()?
-                    run_named_tool(call, actor.caller.clone(), actor.author.clone())
+                    run_named_tool(call, actor.caller.clone(), stamped(actor.author.clone())?)
                 } catch {
                     circular.lib.core.ReadOnlyAccess { .. } => refusal("this persona is read-only"),
                     StorageError.Failed => refusal("storage failed"),
@@ -172,30 +172,30 @@ priv fn serve(request: [u8], move actor: Actor) -> Vec<u8> needs { Db } fails { 
 priv fn run_named_tool(
     call: mcp.Tool.Call,
     move caller: Option<circular.lib.core.Caller>,
-    move author: Option<circular.lib.core.HistoryAuthor>,
+    stamp: LedgerStamp,
 ) -> mcp.Tool.Result needs { Db } {
     if call.name == "create_ticket" || call.name == "get_ticket" || call.name == "update_ticket" || call.name == "list_tickets" {
-        run_ticket_tool(call, move author)
+        run_ticket_tool(call, stamp)
     } else if call.name == "create_project" || call.name == "get_project" || call.name == "update_project" || call.name == "list_projects" {
-        run_project_tool(call)
+        run_project_tool(call, stamp)
     } else if call.name == "create_ticket_type" || call.name == "list_ticket_types" || call.name == "rename_ticket_type" || call.name == "delete_ticket_type" {
-        run_ticket_type_tool(call, move author)
+        run_ticket_type_tool(call, stamp)
     } else if call.name == "create_document" || call.name == "get_document" || call.name == "update_document" || call.name == "list_documents" || call.name == "delete_document" {
-        run_document_tool(call, move author)
+        run_document_tool(call, stamp)
     } else if call.name == "add_comment" || call.name == "edit_comment" || call.name == "delete_comment" || call.name == "list_comments" {
-        run_comment_tool(call, move caller, move author)
+        run_comment_tool(call, move caller, stamp)
     } else if call.name == "add_blocker" || call.name == "remove_blocker" || call.name == "list_blockers" {
-        run_blocker_tool(call, move author)
+        run_blocker_tool(call, stamp)
     } else if call.name == "completion_graph" {
         run_graph_tool(call)
-    } else if call.name == "list_ticket_history" {
-        run_history_tool(call)
+    } else if call.name == "list_history" {
+        run_history_tool(call, move caller)
     } else if call.name == "attach_file" || call.name == "list_attachments" || call.name == "get_attachment" || call.name == "delete_attachment" {
-        run_attachment_tool(call, move author)
+        run_attachment_tool(call, stamp)
     } else if call.name == "register_persona" || call.name == "list_personas" || call.name == "revoke_persona" {
-        run_persona_tool(call, move caller)
+        run_persona_tool(call, move caller, stamp)
     } else {
-        run_tool(call)
+        run_tool(call, stamp)
     }
 }
 
@@ -299,8 +299,8 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
     let delete_attachment_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"id":{"type":"string","description":"an attachment ID such as ATT-1"}},"required":["id"]}"#,
     )?
-    let list_ticket_history_schema = mcp.Schema.parse(
-        r#"{"type":"object","properties":{"ticket":{"type":"string","description":"a ticket number such as BLD-1"},"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}},"required":["ticket"]}"#,
+    let list_history_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"ticket":{"type":"string","description":"a ticket number such as BLD-1"},"team":{"type":"string","description":"a team key"},"project":{"type":"string","description":"a project key"},"ticket_type":{"type":"string","description":"a ticket type name, current or past; the type that held it last"},"persona":{"type":"string","description":"a persona name"},"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
     )?
     let register_persona_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"name":{"type":"string","description":"1 to 100 characters, unique ignoring ASCII case, never reusable"},"type":{"type":"string","enum":["agent","system"]},"permission":{"type":"string","enum":["read-only","read-write"]},"client_id":{"type":"string","description":"the Client ID of the Cloudflare service token, never its secret"}},"required":["name","type","permission","client_id"]}"#,
@@ -345,7 +345,7 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
         mcp.Tool.new("list_attachments", "List the attachments of a ticket without their content, at most 50 per call.", move list_attachments_schema),
         mcp.Tool.new("get_attachment", "Read an attachment and its content by its ID.", move get_attachment_schema),
         mcp.Tool.new("delete_attachment", "Delete an attachment and its content.", move delete_attachment_schema),
-        mcp.Tool.new("list_ticket_history", "List who changed a ticket, when and what changed, oldest first, at most 7 per call.", move list_ticket_history_schema),
+        mcp.Tool.new("list_history", "List who changed one ticket, team, project, ticket type or persona, when and what changed, oldest first, at most 7 per call. Give exactly one of them. Project history includes its documents. Persona history needs a signed-in user.", move list_history_schema),
         mcp.Tool.new("register_persona", "Grant an AI agent or a script access through its Cloudflare service token. Only a signed-in user can.", move register_persona_schema),
         mcp.Tool.new("list_personas", "List personas, revoked ones included, ordered by name, at most 50 per call. Only a signed-in user can.", move list_personas_schema),
         mcp.Tool.new("revoke_persona", "Revoke a persona for good. Only a signed-in user can.", move revoke_persona_schema),

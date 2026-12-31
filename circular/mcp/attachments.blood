@@ -48,12 +48,12 @@ priv struct UnknownAttachment {
     id: circular.lib.core.AttachmentId
 }
 
-priv fn run_attachment_tool(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } {
+priv fn run_attachment_tool(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } {
     try {
         match call.name {
-            "attach_file" => attach_file(call, move author)?,
+            "attach_file" => attach_file(call, stamp)?,
             "get_attachment" => get_attachment(call)?,
-            "delete_attachment" => delete_attachment(call, move author)?,
+            "delete_attachment" => delete_attachment(call, stamp)?,
             _ => list_attachments(call)?,
         }
     } catch {
@@ -77,7 +77,7 @@ priv fn run_attachment_tool(call: mcp.Tool.Call, move author: Option<circular.li
     }
 }
 
-priv fn attach_file(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
+priv fn attach_file(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TicketNumberError,
     circular.lib.core.AttachmentNameError,
@@ -121,7 +121,7 @@ priv fn attach_file(call: mcp.Tool.Call, move author: Option<circular.lib.core.H
         [sequence],
     )?
     let before = ticket_only(existing_ticket(attachment.ticket)?)
-    let _ = record_change(attachment.ticket, .Some(before), .AttachmentAdded { attachment: attachment.clone() }, move author)?
+    let _ = record_change(attachment.ticket, .Some(before), .AttachmentAdded { attachment: attachment.clone() }, stamp)?
     mcp.Tool.Result.structured(record)?
 }
 
@@ -138,7 +138,7 @@ priv fn get_attachment(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fail
     mcp.Tool.Result.structured(attachment_record(stored_attachment(move id)?))?
 }
 
-priv fn delete_attachment(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
+priv fn delete_attachment(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.AttachmentIdError,
     UnknownAttachment,
@@ -149,7 +149,7 @@ priv fn delete_attachment(call: mcp.Tool.Call, move author: Option<circular.lib.
     let id = circular.lib.core.AttachmentId.parse(arguments.id)?
     ensure_attachment_schema()?
     let attachment = stored_attachment(move id)?
-    remove_attachment(attachment, move author)?
+    remove_attachment(attachment, stamp)?
     mcp.Tool.Result.structured(attachment_record(attachment))?
 }
 
@@ -158,7 +158,7 @@ pub fn discard_upload(record: [u8]) -> bool needs { Db } {
         let arguments = std.json.decode_bytes<AttachmentReference>(record)?
         let id = circular.lib.core.AttachmentId.parse(arguments.id)?
         ensure_attachment_schema()?
-        remove_attachment(stored_attachment(move id)?, .None)?
+        remove_attachment(stored_attachment(move id)?, stamped(.None)?)?
         true
     } catch {
         std.json.Bad { .. } => false,
@@ -170,9 +170,9 @@ pub fn discard_upload(record: [u8]) -> bool needs { Db } {
     }
 }
 
-priv fn remove_attachment(attachment: circular.lib.core.Attachment, move author: Option<circular.lib.core.HistoryAuthor>) needs { Db } fails { StorageError } {
+priv fn remove_attachment(attachment: circular.lib.core.Attachment, stamp: LedgerStamp) needs { Db } fails { StorageError } {
     let before = circular.lib.core.TicketState.restore(existing_ticket(attachment.ticket)?, [], [], [], [attachment.clone()])
-    let _ = record_change(attachment.ticket, .Some(before), .AttachmentDeleted { attachment: attachment.id.clone(), filename: attachment.name.clone() }, move author)?
+    let _ = record_change(attachment.ticket, .Some(before), .AttachmentDeleted { attachment: attachment.id.clone(), filename: attachment.name.clone() }, stamp)?
     let _ = Db.run("DELETE FROM attachments WHERE seq = CAST(? AS INTEGER)", ["${circular.lib.core.AttachmentId.seq(attachment.id)}"])?
 }
 
@@ -259,27 +259,8 @@ priv fn stored_attachment(move id: circular.lib.core.AttachmentId) -> circular.l
 }
 
 priv fn attachment_from_columns(move id: circular.lib.core.AttachmentId, columns: [str]) -> circular.lib.core.Attachment fails { StorageError } {
-    if columns.len() != 5 {
-        fail StorageError.Unreadable
-    }
-    let size = stored_count(columns[3])?
-    try {
-        circular.lib.core.Attachment {
-            id,
-            ticket: circular.lib.core.TicketNumber.parse(columns[0])?,
-            name: circular.lib.core.AttachmentName.parse(columns[1])?,
-            content_type: circular.lib.core.ContentType.parse(columns[2])?,
-            size: circular.lib.core.AttachmentSize.parse(size)?,
-            sha256: circular.lib.core.AttachmentSha256.parse(columns[4])?,
-        }
-    } catch {
-        circular.lib.core.TicketNumberError.Malformed => fail StorageError.Unreadable,
-        circular.lib.core.AttachmentNameError.Blank => fail StorageError.Unreadable,
-        circular.lib.core.AttachmentNameError.TooLong => fail StorageError.Unreadable,
-        circular.lib.core.AttachmentNameError.ForbiddenCharacter => fail StorageError.Unreadable,
-        circular.lib.core.ContentTypeError.Malformed => fail StorageError.Unreadable,
-        circular.lib.core.AttachmentSizeError.TooLarge => fail StorageError.Unreadable,
-        circular.lib.core.AttachmentSha256Error.Malformed => fail StorageError.Unreadable,
+    try { circular.ledger.attachment_from_columns(id, columns)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }
 

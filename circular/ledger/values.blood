@@ -1,0 +1,351 @@
+namespace circular.ledger
+
+@derive(Copy, Show)
+pub struct Unreadable {}
+
+pub fn stored_parent(text: str) -> Option<circular.lib.core.TicketNumber> fails { Unreadable } {
+    if text.is_empty() {
+        return .None
+    }
+    .Some(parsed_number(text)?)
+}
+
+pub fn parsed_number(text: str) -> circular.lib.core.TicketNumber fails { Unreadable } {
+    try { circular.lib.core.TicketNumber.parse(text)? } catch {
+        circular.lib.core.TicketNumberError.Malformed => fail Unreadable {},
+    }
+}
+
+pub fn ticket_from_columns(move number: circular.lib.core.TicketNumber, columns: [str]) -> circular.lib.core.Ticket fails { Unreadable } {
+    if columns.len() != 9 {
+        fail Unreadable {}
+    }
+    let project = stored_assignment(columns[3])?
+    let ticket_type = stored_type(columns[4])?
+    let priority = stored_priority(columns[5])?
+    let due_date = stored_due_date(columns[6])?
+    let score = stored_score(columns[7])?
+    let parent = stored_parent(columns[8])?
+    try {
+        circular.lib.core.Ticket {
+            number,
+            title: circular.lib.core.TicketTitle.parse(columns[0])?,
+            description: circular.lib.core.TicketDescription.parse(columns[1])?,
+            status: circular.lib.core.TicketStatus.parse(columns[2])?,
+            project,
+            ticket_type,
+            priority,
+            due_date,
+            score,
+            parent,
+        }
+    } catch {
+        circular.lib.core.TicketTitleError.Blank => fail Unreadable {},
+        circular.lib.core.TicketTitleError.TooLong => fail Unreadable {},
+        circular.lib.core.TicketDescriptionError.TooLong => fail Unreadable {},
+        circular.lib.core.TicketStatusError.Unknown => fail Unreadable {},
+    }
+}
+
+pub fn stored_priority(text: str) -> Option<circular.lib.core.Priority> fails { Unreadable } {
+    if text.is_empty() {
+        return .None
+    }
+    try { .Some(circular.lib.core.Priority.parse(text)?) } catch {
+        circular.lib.core.PriorityError.Unknown => fail Unreadable {},
+    }
+}
+
+pub fn stored_due_date(text: str) -> Option<circular.lib.core.DueDate> fails { Unreadable } {
+    if text.is_empty() {
+        return .None
+    }
+    try { .Some(circular.lib.core.DueDate.parse(text)?) } catch {
+        circular.lib.core.DueDateError.Invalid => fail Unreadable {},
+    }
+}
+
+pub fn stored_score(text: str) -> Option<circular.lib.core.Score> fails { Unreadable } {
+    if text.is_empty() {
+        return .None
+    }
+    try { .Some(circular.lib.core.Score.parse(std.num.parse_i64(text)?)?) } catch {
+        circular.lib.core.ScoreError.OutOfRange => fail Unreadable {},
+        std.Malformed { .. } => fail Unreadable {},
+        std.Overflow { .. } => fail Unreadable {},
+    }
+}
+
+pub fn stored_assignment(text: str) -> Option<circular.lib.core.ProjectKey> fails { Unreadable } {
+    if text.is_empty() {
+        return .None
+    }
+    try { .Some(circular.lib.core.ProjectKey.parse(text)?) } catch {
+        circular.lib.core.ProjectKeyError.Malformed => fail Unreadable {},
+    }
+}
+
+pub fn stored_type(text: str) -> Option<circular.lib.core.TicketTypeName> fails { Unreadable } {
+    if text.is_empty() {
+        return .None
+    }
+    .Some(parsed_ticket_type(text)?)
+}
+
+pub fn parsed_ticket_type(text: str) -> circular.lib.core.TicketTypeName fails { Unreadable } {
+    try { circular.lib.core.TicketTypeName.parse(text)? } catch {
+        circular.lib.core.TicketTypeNameError.Blank => fail Unreadable {},
+        circular.lib.core.TicketTypeNameError.TooLong => fail Unreadable {},
+    }
+}
+
+pub fn comment_from_columns(
+    move id: circular.lib.core.CommentId,
+    ticket: str,
+    columns: [str],
+) -> circular.lib.core.Comment fails { Unreadable } {
+    if columns.len() != 5 {
+        fail Unreadable {}
+    }
+    try {
+        circular.lib.core.Comment {
+            id,
+            ticket: circular.lib.core.TicketNumber.parse(ticket)?,
+            body: circular.lib.core.CommentBody.parse(columns[0])?,
+            created_at: stored_timestamp(columns[1])?,
+            updated_at: if columns[2].is_empty() { .None } else { .Some(stored_timestamp(columns[2])?) },
+            author: stored_author(columns[3], columns[4])?,
+        }
+    } catch {
+        circular.lib.core.TicketNumberError.Malformed => fail Unreadable {},
+        circular.lib.core.CommentBodyError.Blank => fail Unreadable {},
+        circular.lib.core.CommentBodyError.TooLong => fail Unreadable {},
+        circular.lib.core.CommentBodyError.ContainsNul => fail Unreadable {},
+        Unreadable { .. } => fail Unreadable {},
+    }
+}
+
+pub fn stored_author(kind: str, name: str) -> Option<circular.lib.core.Caller> fails { Unreadable } {
+    if kind.is_empty() && name.is_empty() {
+        return .None
+    }
+    try {
+        if kind == "user" {
+            .Some(.User { name: circular.lib.core.CallerName.parse(name)? })
+        } else {
+            .Some(.Persona { kind: circular.lib.core.PersonaKind.parse(kind)?, name: circular.lib.core.PersonaName.parse(name)? })
+        }
+    } catch {
+        circular.lib.core.PersonaKindError.Unknown => fail Unreadable {},
+        circular.lib.core.PersonaNameError.Blank => fail Unreadable {},
+        circular.lib.core.PersonaNameError.TooLong => fail Unreadable {},
+        circular.lib.core.PersonaNameError.ContainsNul => fail Unreadable {},
+        circular.lib.core.CallerNameError.Blank => fail Unreadable {},
+        circular.lib.core.CallerNameError.TooLong => fail Unreadable {},
+        circular.lib.core.CallerNameError.ContainsNul => fail Unreadable {},
+    }
+}
+
+pub fn stored_timestamp(text: str) -> circular.lib.core.CommentTimestamp fails { Unreadable } {
+    try { circular.lib.core.CommentTimestamp.parse(text)? } catch {
+        circular.lib.core.CommentTimestampError.Malformed => fail Unreadable {},
+    }
+}
+
+pub fn attachment_from_columns(move id: circular.lib.core.AttachmentId, columns: [str]) -> circular.lib.core.Attachment fails { Unreadable } {
+    if columns.len() != 5 {
+        fail Unreadable {}
+    }
+    let size = stored_count(columns[3])?
+    try {
+        circular.lib.core.Attachment {
+            id,
+            ticket: circular.lib.core.TicketNumber.parse(columns[0])?,
+            name: circular.lib.core.AttachmentName.parse(columns[1])?,
+            content_type: circular.lib.core.ContentType.parse(columns[2])?,
+            size: circular.lib.core.AttachmentSize.parse(size)?,
+            sha256: circular.lib.core.AttachmentSha256.parse(columns[4])?,
+        }
+    } catch {
+        circular.lib.core.TicketNumberError.Malformed => fail Unreadable {},
+        circular.lib.core.AttachmentNameError.Blank => fail Unreadable {},
+        circular.lib.core.AttachmentNameError.TooLong => fail Unreadable {},
+        circular.lib.core.AttachmentNameError.ForbiddenCharacter => fail Unreadable {},
+        circular.lib.core.ContentTypeError.Malformed => fail Unreadable {},
+        circular.lib.core.AttachmentSizeError.TooLarge => fail Unreadable {},
+        circular.lib.core.AttachmentSha256Error.Malformed => fail Unreadable {},
+    }
+}
+
+pub fn parsed_persona(row: [str]) -> circular.lib.core.Persona fails { Unreadable } {
+    if row.len() != 7 {
+        fail Unreadable {}
+    }
+    try {
+        let status: circular.lib.core.PersonaStatus = if row[6].is_empty() {
+            .Active
+        } else {
+            .Revoked { at: stored_timestamp(row[6])? }
+        }
+        circular.lib.core.Persona.restore(
+            circular.lib.core.PersonaName.parse(row[0])?,
+            circular.lib.core.PersonaKind.parse(row[1])?,
+            circular.lib.core.Permission.parse(row[2])?,
+            circular.lib.core.ClientId.parse(row[3])?,
+            circular.lib.core.CallerName.parse(row[4])?,
+            stored_timestamp(row[5])?,
+            move status,
+        )
+    } catch {
+        circular.lib.core.PersonaNameError.Blank => fail Unreadable {},
+        circular.lib.core.PersonaNameError.TooLong => fail Unreadable {},
+        circular.lib.core.PersonaNameError.ContainsNul => fail Unreadable {},
+        circular.lib.core.PersonaKindError.Unknown => fail Unreadable {},
+        circular.lib.core.PermissionError.Unknown => fail Unreadable {},
+        circular.lib.core.ClientIdError.Blank => fail Unreadable {},
+        circular.lib.core.ClientIdError.TooLong => fail Unreadable {},
+        circular.lib.core.ClientIdError.ContainsSpace => fail Unreadable {},
+        circular.lib.core.ClientIdError.NotPrintableAscii => fail Unreadable {},
+        circular.lib.core.CallerNameError.Blank => fail Unreadable {},
+        circular.lib.core.CallerNameError.TooLong => fail Unreadable {},
+        circular.lib.core.CallerNameError.ContainsNul => fail Unreadable {},
+        Unreadable { .. } => fail Unreadable {},
+    }
+}
+
+pub fn stored_title(text: str) -> circular.lib.core.DocumentTitle fails { Unreadable } {
+    try { circular.lib.core.DocumentTitle.parse(text)? } catch {
+        circular.lib.core.DocumentTitleError.Blank => fail Unreadable {},
+        circular.lib.core.DocumentTitleError.TooLong => fail Unreadable {},
+    }
+}
+
+pub fn stored_count(text: str) -> u64 fails { Unreadable } {
+    try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail Unreadable {},
+        std.Overflow { .. } => fail Unreadable {},
+    }
+}
+
+pub fn stored_body(text: str) -> circular.lib.core.DocumentBody fails { Unreadable } {
+    try { circular.lib.core.DocumentBody.parse(text)? } catch {
+        circular.lib.core.DocumentBodyError.ContainsNul => fail Unreadable {},
+    }
+}
+
+pub fn parent_text(parent: Option<circular.lib.core.TicketNumber>) -> Option<str> {
+    if parent is .Some(number) {
+        .Some(circular.lib.core.TicketNumber.to_str(number))
+    } else {
+        .None
+    }
+}
+
+pub fn priority_text(priority: Option<circular.lib.core.Priority>) -> Option<str> {
+    if priority is .Some(value) {
+        .Some(circular.lib.core.Priority.to_str(value))
+    } else {
+        .None
+    }
+}
+
+pub fn due_date_text(due_date: Option<circular.lib.core.DueDate>) -> Option<str> {
+    if due_date is .Some(date) {
+        .Some(circular.lib.core.DueDate.to_str(date))
+    } else {
+        .None
+    }
+}
+
+pub fn project_key_text(project: Option<circular.lib.core.ProjectKey>) -> Option<str> {
+    if project is .Some(key) {
+        .Some(circular.lib.core.ProjectKey.as_str(key).to_owned())
+    } else {
+        .None
+    }
+}
+
+pub fn type_name_text(ticket_type: Option<circular.lib.core.TicketTypeName>) -> Option<str> {
+    if ticket_type is .Some(name) {
+        .Some(circular.lib.core.TicketTypeName.as_str(name).to_owned())
+    } else {
+        .None
+    }
+}
+
+pub fn stored_team_key(text: str) -> circular.lib.core.TeamKey fails { Unreadable } {
+    try { circular.lib.core.TeamKey.parse(text)? } catch {
+        circular.lib.core.TeamKeyError.NotTwoToFiveLetters => fail Unreadable {},
+    }
+}
+
+pub fn stored_team_name(text: str) -> circular.lib.core.TeamName fails { Unreadable } {
+    try { circular.lib.core.TeamName.parse(text)? } catch {
+        circular.lib.core.TeamNameError.Blank => fail Unreadable {},
+        circular.lib.core.TeamNameError.TooLong => fail Unreadable {},
+    }
+}
+
+pub fn stored_project_name(text: str) -> circular.lib.core.ProjectName fails { Unreadable } {
+    try { circular.lib.core.ProjectName.parse(text)? } catch {
+        circular.lib.core.ProjectNameError.Blank => fail Unreadable {},
+        circular.lib.core.ProjectNameError.TooLong => fail Unreadable {},
+    }
+}
+
+pub fn stored_project_description(text: str) -> circular.lib.core.ProjectDescription fails { Unreadable } {
+    try { circular.lib.core.ProjectDescription.parse(text)? } catch {
+        circular.lib.core.ProjectDescriptionError.TooLong => fail Unreadable {},
+    }
+}
+
+pub fn stored_persona_name(text: str) -> circular.lib.core.PersonaName fails { Unreadable } {
+    try { circular.lib.core.PersonaName.parse(text)? } catch {
+        circular.lib.core.PersonaNameError.Blank => fail Unreadable {},
+        circular.lib.core.PersonaNameError.TooLong => fail Unreadable {},
+        circular.lib.core.PersonaNameError.ContainsNul => fail Unreadable {},
+    }
+}
+
+pub fn stored_caller_name(text: str) -> circular.lib.core.CallerName fails { Unreadable } {
+    try { circular.lib.core.CallerName.parse(text)? } catch {
+        circular.lib.core.CallerNameError.Blank => fail Unreadable {},
+        circular.lib.core.CallerNameError.TooLong => fail Unreadable {},
+        circular.lib.core.CallerNameError.ContainsNul => fail Unreadable {},
+    }
+}
+
+pub fn stored_ticket_title(text: str) -> circular.lib.core.TicketTitle fails { Unreadable } {
+    try { circular.lib.core.TicketTitle.parse(text)? } catch {
+        circular.lib.core.TicketTitleError.Blank => fail Unreadable {},
+        circular.lib.core.TicketTitleError.TooLong => fail Unreadable {},
+    }
+}
+
+pub fn stored_status(text: str) -> circular.lib.core.TicketStatus fails { Unreadable } {
+    try { circular.lib.core.TicketStatus.parse(text)? } catch {
+        circular.lib.core.TicketStatusError.Unknown => fail Unreadable {},
+    }
+}
+
+pub fn stored_description(text: str) -> circular.lib.core.TicketDescription fails { Unreadable } {
+    try { circular.lib.core.TicketDescription.parse(text)? } catch {
+        circular.lib.core.TicketDescriptionError.TooLong => fail Unreadable {},
+    }
+}
+
+pub fn stored_comment_body(text: str) -> circular.lib.core.CommentBody fails { Unreadable } {
+    try { circular.lib.core.CommentBody.parse(text)? } catch {
+        circular.lib.core.CommentBodyError.Blank => fail Unreadable {},
+        circular.lib.core.CommentBodyError.TooLong => fail Unreadable {},
+        circular.lib.core.CommentBodyError.ContainsNul => fail Unreadable {},
+    }
+}
+
+pub fn stored_filename(text: str) -> circular.lib.core.AttachmentName fails { Unreadable } {
+    try { circular.lib.core.AttachmentName.parse(text)? } catch {
+        circular.lib.core.AttachmentNameError.Blank => fail Unreadable {},
+        circular.lib.core.AttachmentNameError.TooLong => fail Unreadable {},
+        circular.lib.core.AttachmentNameError.ForbiddenCharacter => fail Unreadable {},
+    }
+}

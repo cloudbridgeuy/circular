@@ -15,6 +15,7 @@ pub struct ProjectDescription {
     priv text: str
 }
 
+@derive(Eq, Show)
 pub struct Project {
     pub key: ProjectKey
     pub name: ProjectName

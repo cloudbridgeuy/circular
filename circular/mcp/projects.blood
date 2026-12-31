@@ -43,11 +43,11 @@ priv struct UnknownProject {
     key: circular.lib.core.ProjectKey
 }
 
-priv fn run_project_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
+priv fn run_project_tool(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } {
     try {
         match call.name {
-            "create_project" => create_project(call)?,
-            "update_project" => update_project(call)?,
+            "create_project" => create_project(call, stamp)?,
+            "update_project" => update_project(call, stamp)?,
             "list_projects" => list_projects(call)?,
             _ => get_project(call)?,
         }
@@ -67,7 +67,7 @@ priv fn run_project_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } {
     }
 }
 
-priv fn create_project(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn create_project(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.ProjectKeyError,
     circular.lib.core.ProjectNameError,
@@ -83,7 +83,9 @@ priv fn create_project(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fail
     ensure_project_schema()?
     let holders = known_projects(key)?
     let project = circular.lib.core.Project.create(move key, holders, move name, move description)?
-    let record = project_record(project)
+    let created = circular.lib.core.ProjectEvent.Created { name: project.name, description: project.description }
+    let after = record_event(circular.lib.core.LedgerState.empty(), .Project { key: project.key, event: created }, stamp)?
+    let record = project_record(after.projects[0].project)
     let _ = Db.run(
         "INSERT INTO projects (key, name, description) VALUES (?, ?, ?)",
         [record.key.clone(), record.name.clone(), record.description.clone()],
@@ -105,7 +107,7 @@ priv fn get_project(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
     mcp.Tool.Result.structured(project_record(project))?
 }
 
-priv fn update_project(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn update_project(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.ProjectKeyError,
     circular.lib.core.ProjectNameError,
@@ -128,13 +130,29 @@ priv fn update_project(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fail
     }
     ensure_project_schema()?
     let stored = stored_project(move key)?
-    let project = circular.lib.core.Project.update(move stored, move name, move description)
-    let record = project_record(project)
+    let project = circular.lib.core.Project.update(stored.clone(), move name, move description)
+    let .Some(revision) = circular.lib.core.ProjectRevision.between(stored, project) else {
+        return mcp.Tool.Result.structured(project_record(stored))?
+    }
+    let after = record_event(project_ledger(stored.clone(), [], []), .Project { key: stored.key, event: .Revised { revision } }, stamp)?
+    let record = project_record(after.projects[0].project)
     let _ = Db.run(
         "UPDATE projects SET name = ?, description = ? WHERE key = ?",
         [record.name.clone(), record.description.clone(), record.key.clone()],
     )?
     mcp.Tool.Result.structured(record)?
+}
+
+priv fn project_ledger(
+    move project: circular.lib.core.Project,
+    move documents: Vec<circular.lib.core.DocumentContent>,
+    move counters: Vec<circular.lib.core.CounterState>,
+) -> circular.lib.core.LedgerState {
+    circular.lib.core.LedgerState {
+        projects: [circular.lib.core.ProjectState { project, documents }],
+        counters,
+        ..circular.lib.core.LedgerState.empty()
+    }
 }
 
 priv fn list_projects(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails { InvalidAfter, StorageError, mcp.Error } {

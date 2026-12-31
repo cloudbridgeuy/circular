@@ -1,0 +1,140 @@
+namespace circular.lib.core
+
+priv struct Stream {
+    entries: Vec<LedgerEntry>
+    change: u64
+}
+
+priv fn Stream.add(mut stream: Stream, move origin: LedgerOrigin, move event: LedgerEvent) fails { HistoryCursorError, CommentTimestampError } {
+    let .Some(change) = ChangeNumber.restore(stream.change) else {
+        assert false
+        return
+    }
+    stream.entries.push(LedgerEntry {
+        position: HistoryCursor.parse("HIS-${stream.entries.len() + 1}")?,
+        change,
+        at: CommentTimestamp.parse("2026-01-01T00:00:00Z")?,
+        origin,
+        event,
+    })
+}
+
+priv fn untitled(number: TicketNumber, move ticket_type: Option<TicketTypeName>) -> Ticket fails { TicketTitleError, TicketDescriptionError } {
+    Ticket {
+        number: number.clone(),
+        title: TicketTitle.parse("Untitled")?,
+        description: TicketDescription.parse("")?,
+        status: .Backlog,
+        project: .None,
+        ticket_type,
+        priority: .None,
+        due_date: .None,
+        score: .None,
+        parent: .None,
+    }
+}
+
+test "a replay stopped at any change equals a replay of only the changes up to it, and counters never go back" (seed: u64, mut tape: std.Tape) {
+    let counters = [Counter.Tickets { team: TeamKey.parse("BLD")? }, Counter.Comments, Counter.Documents, Counter.Attachments]
+    let .Some(type_id) = TicketTypeId.restore(1) else {
+        assert false
+        return
+    }
+    let type_name = TicketTypeName.parse("Kind 0")?
+    let stream = Stream { entries: [], change: 1 }
+    let comments = tape.pick(5)
+    let tickets = tape.pick(5)
+    Stream.add(mut stream, .Opening, .Team { key: TeamKey.parse("BLD")?, event: .Created { name: TeamName.parse("Builders")? } })?
+    Stream.add(mut stream, .Opening, .TicketType { id: type_id, event: .Added { name: type_name.clone() } })?
+    Stream.add(mut stream, .Opening, .CounterSet { counter: .Comments, last: comments })?
+    Stream.add(mut stream, .Opening, .CounterSet { counter: .Tickets { team: TeamKey.parse("BLD")? }, last: tickets })?
+    let living: Vec<TicketNumber> = []
+    let open: Vec<(TicketNumber, CommentId)> = []
+    let steps = 3 + tape.pick(12)
+    for step in 0..steps {
+        stream.change += 1
+        let choice = tape.pick(4)
+        let origin: LedgerOrigin = .Change { author: .None }
+        if living.is_empty() || choice == 0 {
+            tickets += 1
+            let number = TicketNumber.parse("BLD-$tickets")?
+            Stream.add(mut stream, move origin, .Ticket { number: number.clone(), event: .TicketCreated { ticket: untitled(number, .Some(type_name.clone()))? } })?
+            living.push(number)
+        } else if choice == 1 {
+            comments += 1
+            let number = living[tape.pick(living.len())].clone()
+            let id = CommentId.parse("CMT-$comments")?
+            let comment = Comment {
+                id: id.clone(),
+                ticket: number.clone(),
+                body: CommentBody.parse("words")?,
+                created_at: CommentTimestamp.parse("2026-01-01T00:00:00Z")?,
+                updated_at: .None,
+                author: .None,
+            }
+            Stream.add(mut stream, move origin, .Ticket { number: number.clone(), event: .CommentAdded { comment } })?
+            open.push((number, id))
+        } else if choice == 2 && !open.is_empty() {
+            let last = open[open.len() - 1].clone()
+            open.truncate(open.len() - 1)
+            Stream.add(mut stream, move origin, .Ticket { number: last.0.clone(), event: .CommentDeleted { comment: last.1.clone() } })?
+        } else {
+            let next = TicketTypeName.parse("Kind ${step + 1}")?
+            let .Some(shift) = Shift.between(type_name.clone(), next.clone()) else {
+                assert false
+                return
+            }
+            let was: Option<TicketTypeName> = .Some(type_name.clone())
+            let now: Option<TicketTypeName> = .Some(next.clone())
+            let .Some(retyped) = Shift.between(was, now) else {
+                assert false
+                return
+            }
+            let .Some(changes) = TicketChanges.restore([.TicketType { shift: retyped.clone() }]) else {
+                assert false
+                return
+            }
+            let .Some(revision) = TicketRevision.restore(changes.clone(), .None) else {
+                assert false
+                return
+            }
+            Stream.add(mut stream, origin.clone(), .TicketType { id: type_id, event: .Renamed { shift: shift.clone() } })?
+            for number in living {
+                Stream.add(mut stream, origin.clone(), .Ticket { number: number.clone(), event: .TicketRevised { revision: revision.clone() } })?
+            }
+            type_name = next
+        }
+    }
+    let earlier = LedgerState.empty()
+    for change in 1..stream.change + 1 {
+        let kept = [entry.clone() for entry in stream.entries if ChangeNumber.seq(entry.change) <= change]
+        let stopped = LedgerState.replay(stream.entries, ChangeNumber.restore(change))?
+        assert stopped == LedgerState.replay(kept, .None)?
+        for counter in counters {
+            assert LedgerState.last(stopped, counter) >= LedgerState.last(earlier, counter)
+        }
+        for ticket in stopped.tickets {
+            assert TicketState.ticket(ticket).ticket_type == .Some(stopped.ticket_types[0].name.clone())
+        }
+        earlier = stopped
+    }
+    assert LedgerState.last(earlier, .Comments) == comments
+    assert LedgerState.last(earlier, .Tickets { team: TeamKey.parse("BLD")? }) == tickets
+    assert earlier.tickets.len() == living.len()
+    let missing = tape.pick(stream.entries.len() - 1)
+    let gapped = [stream.entries[i].clone() for i in 0..stream.entries.len() if i != missing]
+    let refused = try {
+        let _ = LedgerState.replay(gapped, .None)?
+        false
+    } catch {
+        LedgerError.TicketNotCreated => false,
+        LedgerError.TicketAlreadyCreated => false,
+        LedgerError.ItemAlreadyPresent => false,
+        LedgerError.ItemMissing => false,
+        LedgerError.NumberSkipped => false,
+        LedgerError.MisplacedCounter => false,
+        LedgerError.OutOfOrder => true,
+        LedgerError.UnknownChange => false,
+    }
+    assert refused
+}

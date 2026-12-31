@@ -42,12 +42,12 @@ priv struct UnknownPersona {
     name: circular.lib.core.PersonaName
 }
 
-priv fn run_persona_tool(call: mcp.Tool.Call, move caller: Option<circular.lib.core.Caller>) -> mcp.Tool.Result needs { Db } {
+priv fn run_persona_tool(call: mcp.Tool.Call, move caller: Option<circular.lib.core.Caller>, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } {
     try {
         let user = signed_in_user(move caller)?
         match call.name {
-            "register_persona" => register_persona(call, move user)?,
-            "revoke_persona" => revoke_persona(call)?,
+            "register_persona" => register_persona(call, move user, stamp)?,
+            "revoke_persona" => revoke_persona(call, stamp)?,
             _ => list_personas(call)?,
         }
     } catch {
@@ -84,7 +84,7 @@ priv fn signed_in_user(move caller: Option<circular.lib.core.Caller>) -> circula
     }
 }
 
-priv fn register_persona(call: mcp.Tool.Call, move granted_by: circular.lib.core.CallerName) -> mcp.Tool.Result needs { Db } fails {
+priv fn register_persona(call: mcp.Tool.Call, move granted_by: circular.lib.core.CallerName, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.PersonaNameError,
     circular.lib.core.PersonaKindError,
@@ -104,13 +104,14 @@ priv fn register_persona(call: mcp.Tool.Call, move granted_by: circular.lib.core
     for holder in active_holders(client_id)? {
         existing.push(holder.clone())
     }
-    let granted_at = current_timestamp()?
-    let persona = circular.lib.core.Persona.register(move name, kind, permission, move client_id, move granted_by, move granted_at, existing)?
-    let record = persona_record(persona)
+    let persona = circular.lib.core.Persona.register(move name, kind, permission, move client_id, move granted_by, stamp.at.clone(), existing)?
+    let registered = circular.lib.core.LedgerEvent.Persona { name: circular.lib.core.Persona.name(persona).clone(), event: .Registered { persona } }
+    let after = record_event(circular.lib.core.LedgerState.empty(), move registered, stamp)?
+    let record = persona_record(after.personas[0])
     let _ = Db.run(
         "INSERT INTO personas (key, name, type, permission, client_id, granted_by, granted_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
         [
-            circular.lib.core.PersonaName.key(circular.lib.core.Persona.name(persona)),
+            circular.lib.core.PersonaName.key(circular.lib.core.Persona.name(after.personas[0])),
             record.name.clone(),
             record.kind.clone(),
             record.permission.clone(),
@@ -122,7 +123,7 @@ priv fn register_persona(call: mcp.Tool.Call, move granted_by: circular.lib.core
     mcp.Tool.Result.structured(record)?
 }
 
-priv fn revoke_persona(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn revoke_persona(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.PersonaNameError,
     circular.lib.core.PersonaError,
@@ -137,9 +138,11 @@ priv fn revoke_persona(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fail
     let .Some(persona) = stored else {
         fail UnknownPersona { name }
     }
-    let revoked_at = current_timestamp()?
-    let revoked = circular.lib.core.Persona.revoke(move persona, move revoked_at)?
-    let record = persona_record(revoked)
+    let _ = circular.lib.core.Persona.revoke(persona.clone(), stamp.at.clone())?
+    let before = circular.lib.core.LedgerState { personas: [persona.clone()], ..circular.lib.core.LedgerState.empty() }
+    let revoked = circular.lib.core.LedgerEvent.Persona { name: circular.lib.core.Persona.name(persona).clone(), event: .Revoked { at: stamp.at.clone() } }
+    let after = record_event(move before, move revoked, stamp)?
+    let record = persona_record(after.personas[0])
     let _ = Db.run(
         "UPDATE personas SET revoked_at = ? WHERE key = ? AND revoked_at = ''",
         [record.revoked_at.clone() ?? "", circular.lib.core.PersonaName.key(name)],
@@ -238,39 +241,7 @@ priv fn stored_persona(move key: str) -> Option<circular.lib.core.Persona> needs
 }
 
 priv fn parsed_persona(row: [str]) -> circular.lib.core.Persona fails { StorageError } {
-    if row.len() != 7 {
-        fail StorageError.Unreadable
-    }
-    try {
-        let status: circular.lib.core.PersonaStatus = if row[6].is_empty() {
-            .Active
-        } else {
-            .Revoked { at: stored_timestamp(row[6])? }
-        }
-        circular.lib.core.Persona.restore(
-            circular.lib.core.PersonaName.parse(row[0])?,
-            circular.lib.core.PersonaKind.parse(row[1])?,
-            circular.lib.core.Permission.parse(row[2])?,
-            circular.lib.core.ClientId.parse(row[3])?,
-            circular.lib.core.CallerName.parse(row[4])?,
-            stored_timestamp(row[5])?,
-            move status,
-        )
-    } catch {
-        circular.lib.core.PersonaNameError.Blank => fail StorageError.Unreadable,
-        circular.lib.core.PersonaNameError.TooLong => fail StorageError.Unreadable,
-        circular.lib.core.PersonaNameError.ContainsNul => fail StorageError.Unreadable,
-        circular.lib.core.PersonaKindError.Unknown => fail StorageError.Unreadable,
-        circular.lib.core.PermissionError.Unknown => fail StorageError.Unreadable,
-        circular.lib.core.ClientIdError.Blank => fail StorageError.Unreadable,
-        circular.lib.core.ClientIdError.TooLong => fail StorageError.Unreadable,
-        circular.lib.core.ClientIdError.ContainsSpace => fail StorageError.Unreadable,
-        circular.lib.core.ClientIdError.NotPrintableAscii => fail StorageError.Unreadable,
-        circular.lib.core.CallerNameError.Blank => fail StorageError.Unreadable,
-        circular.lib.core.CallerNameError.TooLong => fail StorageError.Unreadable,
-        circular.lib.core.CallerNameError.ContainsNul => fail StorageError.Unreadable,
-        StorageError.Failed => fail StorageError.Failed,
-        StorageError.TooLarge => fail StorageError.TooLarge,
-        StorageError.Unreadable => fail StorageError.Unreadable,
+    try { circular.ledger.parsed_persona(row)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }

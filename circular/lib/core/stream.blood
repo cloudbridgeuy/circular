@@ -1,0 +1,404 @@
+namespace circular.lib.core
+
+@derive(Copy, Eq, Show)
+pub struct ChangeNumber {
+    priv seq: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct TicketTypeId {
+    priv seq: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum LedgerVersion {
+    V1
+}
+
+@derive(Copy, Eq, Show)
+pub struct UnknownLedgerVersion {
+    pub version: u64
+}
+
+@derive(Eq, Show)
+pub enum LedgerOrigin {
+    Opening
+    Change { author: Option<HistoryAuthor> }
+}
+
+@derive(Eq, Show)
+pub enum TeamEvent {
+    Created { name: TeamName }
+    Renamed { shift: Shift<TeamName> }
+}
+
+@derive(Eq, Show)
+pub struct ProjectRevision {
+    priv name: Option<Shift<ProjectName>>
+    priv description: Option<ProjectDescription>
+}
+
+@derive(Eq, Show)
+pub enum ProjectEvent {
+    Created { name: ProjectName, description: ProjectDescription }
+    Revised { revision: ProjectRevision }
+    DocumentAdded { content: DocumentContent }
+    DocumentEdited { document: DocumentId, title: DocumentTitle, body: DocumentBodyChange }
+    DocumentDeleted { document: DocumentId, title: DocumentTitle }
+}
+
+@derive(Eq, Show)
+pub enum TicketTypeEvent {
+    Added { name: TicketTypeName }
+    Renamed { shift: Shift<TicketTypeName> }
+    Removed { name: TicketTypeName }
+}
+
+@derive(Eq, Show)
+pub enum PersonaEvent {
+    Registered { persona: Persona }
+    Revoked { at: CommentTimestamp }
+}
+
+@derive(Eq, Show)
+pub enum Counter {
+    Tickets { team: TeamKey }
+    Comments
+    Documents
+    Attachments
+}
+
+@derive(Eq, Show)
+pub enum LedgerEvent {
+    Team { key: TeamKey, event: TeamEvent }
+    Project { key: ProjectKey, event: ProjectEvent }
+    TicketType { id: TicketTypeId, event: TicketTypeEvent }
+    Persona { name: PersonaName, event: PersonaEvent }
+    Ticket { number: TicketNumber, event: TicketEvent }
+    CounterSet { counter: Counter, last: u64 }
+}
+
+@derive(Eq, Show)
+pub struct LedgerEntry {
+    pub position: HistoryCursor
+    pub change: ChangeNumber
+    pub at: CommentTimestamp
+    pub origin: LedgerOrigin
+    pub event: LedgerEvent
+}
+
+@derive(Eq, Show)
+pub struct ProjectState {
+    pub project: Project
+    pub documents: Vec<DocumentContent>
+}
+
+@derive(Eq, Show)
+pub struct ConfiguredType {
+    pub id: TicketTypeId
+    pub name: TicketTypeName
+}
+
+@derive(Eq, Show)
+pub struct CounterState {
+    pub counter: Counter
+    pub last: u64
+}
+
+@derive(Eq, Show)
+pub struct LedgerState {
+    pub teams: Vec<Team>
+    pub projects: Vec<ProjectState>
+    pub ticket_types: Vec<ConfiguredType>
+    pub personas: Vec<Persona>
+    pub tickets: Vec<TicketState>
+    pub counters: Vec<CounterState>
+}
+
+pub fn ChangeNumber.restore(seq: u64) -> Option<ChangeNumber> {
+    if seq == 0 {
+        return .None
+    }
+    .Some(ChangeNumber { seq })
+}
+
+pub fn ChangeNumber.seq(change: ChangeNumber) -> u64 {
+    change.seq
+}
+
+pub fn TicketTypeId.restore(seq: u64) -> Option<TicketTypeId> {
+    if seq == 0 {
+        return .None
+    }
+    .Some(TicketTypeId { seq })
+}
+
+pub fn TicketTypeId.seq(id: TicketTypeId) -> u64 {
+    id.seq
+}
+
+pub fn LedgerVersion.parse(version: u64) -> LedgerVersion fails { UnknownLedgerVersion } {
+    if version != 1 {
+        fail UnknownLedgerVersion { version }
+    }
+    .V1
+}
+
+pub fn ProjectRevision.between(old: Project, new: Project) -> Option<ProjectRevision> {
+    ProjectRevision.restore(
+        Shift.between(old.name.clone(), new.name.clone()),
+        if old.description == new.description { .None } else { .Some(new.description.clone()) },
+    )
+}
+
+pub fn ProjectRevision.restore(
+    move name: Option<Shift<ProjectName>>,
+    move description: Option<ProjectDescription>,
+) -> Option<ProjectRevision> {
+    if name.is_none() && description.is_none() {
+        return .None
+    }
+    .Some(ProjectRevision { name, description })
+}
+
+pub fn ProjectRevision.name(revision: ProjectRevision) -> view Option<Shift<ProjectName>> {
+    revision.name
+}
+
+pub fn ProjectRevision.description(revision: ProjectRevision) -> view Option<ProjectDescription> {
+    revision.description
+}
+
+pub fn LedgerState.empty() -> LedgerState {
+    LedgerState { teams: [], projects: [], ticket_types: [], personas: [], tickets: [], counters: [] }
+}
+
+pub fn LedgerState.apply(move state: LedgerState, move origin: LedgerOrigin, move event: LedgerEvent) -> LedgerState fails { LedgerError } {
+    let next = state
+    match event {
+        .Team { key, event: change } => {
+            next.teams = changed_teams(next.teams, key, change)?
+        }
+        .Project { key, event: change } => {
+            if change is .DocumentAdded { content } {
+                next.counters = numbered(next.counters.clone(), origin, .Documents, DocumentId.seq(content.document.id))?
+            }
+            next.projects = changed_projects(next.projects, key, change)?
+        }
+        .TicketType { id, event: change } => {
+            next.ticket_types = changed_types(next.ticket_types, id, change)?
+        }
+        .Persona { name, event: change } => {
+            next.personas = changed_personas(next.personas, name, change)?
+        }
+        .Ticket { number, event: change } => {
+            next.counters = match change {
+                .TicketCreated { .. } => numbered(next.counters.clone(), origin, .Tickets { team: TicketNumber.team(number).clone() }, TicketNumber.seq(number))?,
+                .CommentAdded { comment } => numbered(next.counters.clone(), origin, .Comments, CommentId.seq(comment.id))?,
+                .DocumentAdded { content } => numbered(next.counters.clone(), origin, .Documents, DocumentId.seq(content.document.id))?,
+                .AttachmentAdded { attachment } => numbered(next.counters.clone(), origin, .Attachments, AttachmentId.seq(attachment.id))?,
+                _ => next.counters.clone(),
+            }
+            next.tickets = changed_tickets(next.tickets, number, change)?
+        }
+        .CounterSet { counter, last } => {
+            if origin is .Change { .. } || has_counter(next.counters, counter) {
+                fail LedgerError.MisplacedCounter
+            }
+            next.counters.push(CounterState { counter: counter.clone(), last })
+        }
+    }
+    next
+}
+
+pub fn LedgerState.replay(entries: [LedgerEntry], move until: Option<ChangeNumber>) -> LedgerState fails { LedgerError } {
+    let newest: u64 = 0
+    for i in 0..entries.len() {
+        let change = entries[i].change.seq
+        if entries[i].position.seq != i + 1 || change < newest || change > newest + 1 {
+            fail LedgerError.OutOfOrder
+        }
+        newest = change
+    }
+    let target = if until is .Some(change) { change.seq } else { newest }
+    if target > newest {
+        fail LedgerError.UnknownChange
+    }
+    let state = LedgerState.empty()
+    for entry in entries {
+        if entry.change.seq > target {
+            break
+        }
+        state = LedgerState.apply(move state, entry.origin.clone(), entry.event.clone())?
+    }
+    state
+}
+
+pub fn LedgerState.last(state: LedgerState, counter: Counter) -> u64 {
+    for held in state.counters {
+        if held.counter == counter {
+            return held.last
+        }
+    }
+    0
+}
+
+priv fn has_counter(counters: [CounterState], counter: Counter) -> bool {
+    for held in counters {
+        if held.counter == counter {
+            return true
+        }
+    }
+    false
+}
+
+priv fn numbered(
+    move counters: Vec<CounterState>,
+    origin: LedgerOrigin,
+    move counter: Counter,
+    seq: u64,
+) -> Vec<CounterState> fails { LedgerError } {
+    if origin is .Opening {
+        return counters
+    }
+    let last: u64 = 0
+    let kept: Vec<CounterState> = []
+    for held in counters {
+        if held.counter == counter {
+            last = held.last
+        } else {
+            kept.push(held.clone())
+        }
+    }
+    if seq == 0 || seq - 1 != last {
+        fail LedgerError.NumberSkipped
+    }
+    kept.push(CounterState { counter, last: seq })
+    kept
+}
+
+priv fn changed_teams(teams: [Team], key: TeamKey, change: TeamEvent) -> Vec<Team> fails { LedgerError } {
+    let next = [team.clone() for team in teams if team.key != key]
+    let found = next.len() != teams.len()
+    match change {
+        .Created { name } => {
+            if found {
+                fail LedgerError.ItemAlreadyPresent
+            }
+            next.push(Team { key: key.clone(), name: name.clone() })
+        }
+        .Renamed { shift } => {
+            if !found {
+                fail LedgerError.ItemMissing
+            }
+            next.push(Team { key: key.clone(), name: shift.now.clone() })
+        }
+    }
+    next
+}
+
+priv fn changed_projects(projects: [ProjectState], key: ProjectKey, change: ProjectEvent) -> Vec<ProjectState> fails { LedgerError } {
+    let next = [held.clone() for held in projects if held.project.key != key]
+    if change is .Created { name, description } {
+        if next.len() != projects.len() {
+            fail LedgerError.ItemAlreadyPresent
+        }
+        next.push(ProjectState {
+            project: Project { key: key.clone(), name: name.clone(), description: description.clone() },
+            documents: [],
+        })
+        return next
+    }
+    for held in projects {
+        if held.project.key == key {
+            next.push(changed_project(held.clone(), change)?)
+            return next
+        }
+    }
+    fail LedgerError.ItemMissing
+}
+
+priv fn changed_project(move state: ProjectState, change: ProjectEvent) -> ProjectState fails { LedgerError } {
+    let next = state
+    match change {
+        .Created { .. } => fail LedgerError.ItemAlreadyPresent,
+        .Revised { revision } => {
+            let name: Option<ProjectName> = if revision.name is .Some(shift) { .Some(shift.now.clone()) } else { .None }
+            next.project = Project.update(next.project.clone(), move name, revision.description.clone())
+        }
+        .DocumentAdded { content } => {
+            next.documents = added_document(next.documents, content)?
+        }
+        .DocumentEdited { document, title, body } => {
+            next.documents = edited_document(next.documents, document, title, body)?
+        }
+        .DocumentDeleted { document, .. } => {
+            next.documents = removed_document(next.documents, document)?
+        }
+    }
+    next
+}
+
+priv fn changed_types(types: [ConfiguredType], id: TicketTypeId, change: TicketTypeEvent) -> Vec<ConfiguredType> fails { LedgerError } {
+    let next = [held.clone() for held in types if held.id != id]
+    let found = next.len() != types.len()
+    match change {
+        .Added { name } => {
+            if found {
+                fail LedgerError.ItemAlreadyPresent
+            }
+            next.push(ConfiguredType { id, name: name.clone() })
+        }
+        .Renamed { shift } => {
+            if !found {
+                fail LedgerError.ItemMissing
+            }
+            next.push(ConfiguredType { id, name: shift.now.clone() })
+        }
+        .Removed { .. } => {
+            if !found {
+                fail LedgerError.ItemMissing
+            }
+        }
+    }
+    next
+}
+
+priv fn changed_personas(personas: [Persona], name: PersonaName, change: PersonaEvent) -> Vec<Persona> fails { LedgerError } {
+    let key = PersonaName.key(name)
+    let next = [persona.clone() for persona in personas if PersonaName.key(persona.name) != key]
+    match change {
+        .Registered { persona } => {
+            if next.len() != personas.len() {
+                fail LedgerError.ItemAlreadyPresent
+            }
+            next.push(persona.clone())
+        }
+        .Revoked { at } => {
+            for persona in personas {
+                if PersonaName.key(persona.name) == key {
+                    next.push(try { Persona.revoke(persona.clone(), at.clone())? } catch {
+                        PersonaError.AlreadyRevoked { .. } => fail LedgerError.ItemMissing,
+                        PersonaError.DuplicateName { .. } => fail LedgerError.ItemMissing,
+                        PersonaError.DuplicateClientId { .. } => fail LedgerError.ItemMissing,
+                    })
+                    return next
+                }
+            }
+            fail LedgerError.ItemMissing
+        }
+    }
+    next
+}
+
+priv fn changed_tickets(tickets: [TicketState], number: TicketNumber, change: TicketEvent) -> Vec<TicketState> fails { LedgerError } {
+    let next = [held.clone() for held in tickets if held.ticket.number != number]
+    let current: Option<TicketState> = .None
+    for held in tickets {
+        if held.ticket.number == number {
+            current = .Some(held.clone())
+        }
+    }
+    next.push(TicketState.apply(move current, change.clone())?)
+    next
+}

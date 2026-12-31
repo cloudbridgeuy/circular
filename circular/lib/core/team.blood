@@ -10,6 +10,7 @@ pub struct TeamName {
     priv text: str
 }
 
+@derive(Eq, Show)
 pub struct Team {
     pub key: TeamKey
     pub name: TeamName

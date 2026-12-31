@@ -5,6 +5,7 @@ Package {
     test_caps: [.Clock, .Fs, .Random, .Stdio]
     deps: [
         Dep { name: "circular.lib.core", caps: [] }
+        Dep { name: "circular.ledger", caps: [] }
         Dep { name: "mcp", source: .Blood, caps: [] }
         Dep { name: "jsonrpc", source: .Blood, caps: [] }
     ]

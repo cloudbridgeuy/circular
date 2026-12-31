@@ -28,7 +28,7 @@ const { default: worker, Circular } = await import('../src/worker.js');
 function setup() {
   const database = new DatabaseSync(':memory:');
   const objects = new Map();
-  const fault = { historyInsert: false, hits: 0 };
+  const fault = { historyInsert: false, allowed: 0, hits: 0 };
   const bucket = {
     async put(key, value) {
       objects.set(key, new Uint8Array(await new Response(value).arrayBuffer()));
@@ -39,7 +39,7 @@ function setup() {
   };
   const sql = {
     exec(statement, ...params) {
-      if (fault.historyInsert && /insert\b[\s\S]*\bticket_history\b/i.test(statement)) {
+      if (fault.historyInsert && /insert\b[\s\S]*\bledger\b/i.test(statement) && fault.allowed-- <= 0) {
         fault.hits++;
         throw new Error('forced history failure');
       }
@@ -76,6 +76,18 @@ function setup() {
   };
   const request = (name, args) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
   const call = (name, args) => send(request(name, args));
+  const callAsUser = async (name, args) => {
+    const response = await durableObject.fetch(new Request('http://localhost/mcp', {
+      method: 'POST',
+      headers: { 'X-Circular-Caller': encodeURIComponent(JSON.stringify({ type: 'user', name: 'owner@example.com' })) },
+      body: JSON.stringify(request(name, args)),
+    }));
+    return response.json();
+  };
+  const everyTable = () => {
+    const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
+    return Object.fromEntries(tables.map(({ name }) => [name, database.prepare(`SELECT * FROM "${name}"`).all()]));
+  };
   const succeed = async (name, args) => {
     const reply = await call(name, args);
     assert.equal(reply.result?.isError ?? false, false, `${name}: ${JSON.stringify(reply).slice(0, 300)}`);
@@ -87,7 +99,7 @@ function setup() {
     const found = [];
     let after;
     do {
-      const page = await succeed('list_ticket_history', { ticket: 'BLD-1', after });
+      const page = await succeed('list_history', { ticket: 'BLD-1', after });
       found.push(...page.entries.map(({ action, comment, attachment }) => [action, comment ?? attachment].filter(Boolean).join(' ')));
       after = page.after;
     } while (after);
@@ -97,7 +109,7 @@ function setup() {
     await succeed('create_team', { key: 'BLD', name: 'Builders' });
     await succeed('create_ticket', { team: 'BLD', title: 'Original' });
   };
-  return { bucket, fault, send, request, call, succeed, refused, history, openTicket };
+  return { database, everyTable, callAsUser, bucket, fault, send, request, call, succeed, refused, history, openTicket };
 }
 
 const upload = () => ({ ticket: 'BLD-1', filename: 'data.txt', content_base64: Buffer.from('data').toString('base64') });
@@ -174,4 +186,142 @@ test('a client cannot erase the added entry of an attachment', async () => {
     if (reply.result && !reply.result.isError) expected.push(`attachment_deleted ${id}`);
     assert.deepEqual(await history(), expected);
   }
+});
+
+async function changesAreUndone(circular, changes, allowances = [0]) {
+  const { fault, everyTable, call, refused } = circular;
+  for (const [name, args, run = call] of changes) {
+    const before = everyTable();
+    for (const allowed of allowances) {
+      Object.assign(fault, { historyInsert: true, allowed, hits: 0 });
+      refused(await run(name, args));
+      assert.equal(fault.hits, 1, name);
+      assert.deepEqual(everyTable(), before, name);
+    }
+    fault.historyInsert = false;
+    const reply = await run(name, args);
+    assert.equal(reply.result?.isError ?? false, false, JSON.stringify(reply).slice(0, 300));
+    assert.ok(everyTable().ledger.length > before.ledger.length, name);
+  }
+}
+
+test('a team change that cannot be recorded is undone', async () => {
+  const circular = setup();
+  await circular.succeed('list_ticket_types', {});
+  await changesAreUndone(circular, [
+    ['create_team', { key: 'BLD', name: 'Builders' }],
+    ['update_team', { key: 'BLD', name: 'Makers' }],
+  ]);
+});
+
+test('a project change that cannot be recorded is undone', async () => {
+  const circular = setup();
+  await circular.succeed('list_ticket_types', {});
+  await changesAreUndone(circular, [
+    ['create_project', { key: 'site', name: 'Site', description: 'Public pages' }],
+    ['update_project', { key: 'site', name: 'Website', description: 'All pages' }],
+  ]);
+});
+
+test('a project document change that cannot be recorded is undone', async () => {
+  const circular = setup();
+  await circular.succeed('create_project', { key: 'site', name: 'Site' });
+  await changesAreUndone(circular, [
+    ['create_document', { project: 'site', title: 'Plan', body: 'First' }],
+    ['update_document', { id: 'DOC-1', title: 'Final plan', body: ' and second', append: true }],
+    ['delete_document', { id: 'DOC-1' }],
+  ]);
+});
+
+test('a ticket type change that cannot be recorded is undone', async () => {
+  const circular = setup();
+  await circular.succeed('list_ticket_types', {});
+  await changesAreUndone(circular, [
+    ['create_ticket_type', { name: 'Chore' }],
+    ['rename_ticket_type', { name: 'Chore', new_name: 'Upkeep' }],
+    ['delete_ticket_type', { name: 'Upkeep' }],
+  ]);
+});
+
+test('a ticket type rename that fails after its first entry is undone everywhere', async () => {
+  const circular = setup();
+  await circular.openTicket();
+  await circular.succeed('update_ticket', { number: 'BLD-1', ticket_type: 'Bug' });
+  await circular.succeed('create_ticket', { team: 'BLD', title: 'Second', ticket_type: 'Bug' });
+  await changesAreUndone(circular, [['rename_ticket_type', { name: 'Bug', new_name: 'Defect' }]], [1, 2]);
+});
+
+test('a persona change that cannot be recorded is undone', async () => {
+  const circular = setup();
+  await circular.succeed('list_ticket_types', {});
+  const scout = { name: 'Scout', type: 'agent', permission: 'read-write', client_id: 'scout.access' };
+  await changesAreUndone(circular, [
+    ['register_persona', scout, circular.callAsUser],
+    ['revoke_persona', { name: 'Scout' }, circular.callAsUser],
+  ]);
+});
+
+test('a ticket change that cannot be recorded leaves every table as it was', async () => {
+  const circular = setup();
+  await circular.openTicket();
+  await circular.succeed('create_ticket', { team: 'BLD', title: 'Blocker' });
+  await changesAreUndone(circular, [
+    ['create_ticket', { team: 'BLD', title: 'Third' }],
+    ['update_ticket', { number: 'BLD-1', title: 'Changed', description: 'More' }],
+    ['add_blocker', { ticket: 'BLD-1', blocker: 'BLD-2' }],
+    ['remove_blocker', { ticket: 'BLD-1', blocker: 'BLD-2' }],
+    ['add_comment', { ticket: 'BLD-1', body: 'First' }],
+    ['edit_comment', { id: 'CMT-1', body: 'Second' }],
+    ['delete_comment', { id: 'CMT-1' }],
+    ['create_document', { ticket: 'BLD-1', title: 'Plan', body: 'First' }],
+    ['update_document', { id: 'DOC-1', body: 'Second' }],
+    ['delete_document', { id: 'DOC-1' }],
+    ['attach_file', upload()],
+    ['delete_attachment', { id: 'ATT-1' }],
+  ]);
+});
+
+const FORGERIES = [
+  "UPDATE ledger SET action = 'forged'",
+  'DELETE FROM ledger',
+  "INSERT OR REPLACE INTO ledger SELECT position, change, version, entity, key, at, author_type, author_name, granted_by, 'forged', detail FROM ledger LIMIT 1",
+  "UPDATE ledger_text SET chunk = 'forged'",
+  'DELETE FROM ledger_text',
+  "INSERT OR REPLACE INTO ledger_text SELECT position, name, part, 'forged' FROM ledger_text LIMIT 1",
+];
+
+async function historyCannotChange({ database, everyTable, succeed }) {
+  await succeed('update_ticket', { number: 'BLD-1', description: 'Recorded' });
+  const { ledger, ledger_text: texts } = everyTable();
+  assert.ok(ledger.length > 0 && texts.length > 0);
+  const outcomes = FORGERIES.map(statement => {
+    try {
+      database.exec(statement);
+      return `${statement}: accepted`;
+    } catch (error) {
+      return `${statement}: ${error.errcode === 1811 ? 'refused' : error.message}`;
+    }
+  });
+  assert.deepEqual(outcomes, FORGERIES.map(statement => `${statement}: refused`));
+  assert.deepEqual(everyTable().ledger, ledger);
+  assert.deepEqual(everyTable().ledger_text, texts);
+  await succeed('update_ticket', { number: 'BLD-1', title: 'Later' });
+  const later = everyTable().ledger;
+  assert.deepEqual(later.slice(0, ledger.length), ledger);
+  assert.equal(later.length, ledger.length + 1);
+}
+
+test('the database refuses to change history', async () => {
+  const circular = setup();
+  await circular.openTicket();
+  await historyCannotChange(circular);
+});
+
+test('the database refuses to change history after an upgrade from a version without a ledger', async () => {
+  const circular = setup();
+  await circular.openTicket();
+  for (const name of Object.keys(circular.everyTable()).filter(name => name.startsWith('ledger'))) {
+    circular.database.exec(`DROP TABLE ${name}`);
+  }
+  await historyCannotChange(circular);
 });

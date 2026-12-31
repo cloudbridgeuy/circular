@@ -56,13 +56,13 @@ priv struct UnknownComment {
 priv fn run_comment_tool(
     call: mcp.Tool.Call,
     move caller: Option<circular.lib.core.Caller>,
-    move author: Option<circular.lib.core.HistoryAuthor>,
+    stamp: LedgerStamp,
 ) -> mcp.Tool.Result needs { Db } {
     try {
         match call.name {
-            "add_comment" => add_comment(call, move caller, move author)?,
-            "edit_comment" => edit_comment(call, move caller, move author)?,
-            "delete_comment" => delete_comment(call, move caller, move author)?,
+            "add_comment" => add_comment(call, move caller, stamp)?,
+            "edit_comment" => edit_comment(call, move caller, stamp)?,
+            "delete_comment" => delete_comment(call, move caller, stamp)?,
             _ => list_comments(call)?,
         }
     } catch {
@@ -84,7 +84,7 @@ priv fn run_comment_tool(
     }
 }
 
-priv fn add_comment(call: mcp.Tool.Call, move caller: Option<circular.lib.core.Caller>, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
+priv fn add_comment(call: mcp.Tool.Call, move caller: Option<circular.lib.core.Caller>, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TicketNumberError,
     circular.lib.core.CommentBodyError,
@@ -99,9 +99,8 @@ priv fn add_comment(call: mcp.Tool.Call, move caller: Option<circular.lib.core.C
     let tickets = owning_tickets(circular.lib.core.DocumentOwner.Ticket { number: ticket.clone() })?
     ensure_comment_schema()?
     let last = last_comment_sequence()?
-    let created_at = current_timestamp()?
-    let comment = circular.lib.core.Comment.create(last, move ticket, move body, move created_at, move caller, tickets)?
-    let _ = record_change(comment.ticket, .Some(ticket_only(existing_ticket(comment.ticket)?)), .CommentAdded { comment: comment.clone() }, move author)?
+    let comment = circular.lib.core.Comment.create(last, move ticket, move body, stamp.at.clone(), move caller, tickets)?
+    let _ = record_change(comment.ticket, .Some(ticket_only(existing_ticket(comment.ticket)?)), .CommentAdded { comment: comment.clone() }, stamp)?
     let record = comment_record(comment)
     let sequence = "${circular.lib.core.CommentId.seq(comment.id)}"
     let stored_as = record.author.clone() ?? CallerRecord { kind: "", name: "" }
@@ -116,7 +115,7 @@ priv fn add_comment(call: mcp.Tool.Call, move caller: Option<circular.lib.core.C
     mcp.Tool.Result.structured(record)?
 }
 
-priv fn edit_comment(call: mcp.Tool.Call, move caller: Option<circular.lib.core.Caller>, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
+priv fn edit_comment(call: mcp.Tool.Call, move caller: Option<circular.lib.core.Caller>, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     circular.lib.core.NotCommentAuthor,
     std.json.Bad,
     circular.lib.core.CommentIdError,
@@ -134,9 +133,8 @@ priv fn edit_comment(call: mcp.Tool.Call, move caller: Option<circular.lib.core.
     if circular.lib.core.CommentBody.as_str(stored.body) == circular.lib.core.CommentBody.as_str(body) {
         return mcp.Tool.Result.structured(comment_record(stored))?
     }
-    let updated_at = current_timestamp()?
     let before = commented_state(stored.clone())?
-    let after = record_change(stored.ticket, .Some(before), .CommentEdited { comment: stored.id.clone(), body, updated_at }, move author)?
+    let after = record_change(stored.ticket, .Some(before), .CommentEdited { comment: stored.id.clone(), body, updated_at: stamp.at.clone() }, stamp)?
     let comments = circular.lib.core.TicketState.comments(after)
     let record = comment_record(comments[0])
     let _ = Db.run(
@@ -151,7 +149,7 @@ priv fn commented_state(move comment: circular.lib.core.Comment) -> circular.lib
     circular.lib.core.TicketState.restore(move ticket, [], [move comment], [], [])
 }
 
-priv fn delete_comment(call: mcp.Tool.Call, move caller: Option<circular.lib.core.Caller>, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
+priv fn delete_comment(call: mcp.Tool.Call, move caller: Option<circular.lib.core.Caller>, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     circular.lib.core.NotCommentAuthor,
     std.json.Bad,
     circular.lib.core.CommentIdError,
@@ -165,7 +163,7 @@ priv fn delete_comment(call: mcp.Tool.Call, move caller: Option<circular.lib.cor
     let comment = stored_comment(move id)?
     circular.lib.core.Comment.require_change_by(comment, caller)?
     let before = commented_state(comment.clone())?
-    let _ = record_change(comment.ticket, .Some(before), .CommentDeleted { comment: comment.id.clone() }, move author)?
+    let _ = record_change(comment.ticket, .Some(before), .CommentDeleted { comment: comment.id.clone() }, stamp)?
     let _ = Db.run("DELETE FROM comments WHERE seq = CAST(? AS INTEGER)", ["${circular.lib.core.CommentId.seq(comment.id)}"])?
     mcp.Tool.Result.structured(CommentReference { id: circular.lib.core.CommentId.to_str(comment.id) })?
 }
@@ -295,53 +293,20 @@ priv fn comment_from_columns(
     ticket: str,
     columns: [str],
 ) -> circular.lib.core.Comment fails { StorageError } {
-    if columns.len() != 5 {
-        fail StorageError.Unreadable
-    }
-    try {
-        circular.lib.core.Comment {
-            id,
-            ticket: circular.lib.core.TicketNumber.parse(ticket)?,
-            body: circular.lib.core.CommentBody.parse(columns[0])?,
-            created_at: stored_timestamp(columns[1])?,
-            updated_at: if columns[2].is_empty() { .None } else { .Some(stored_timestamp(columns[2])?) },
-            author: stored_author(columns[3], columns[4])?,
-        }
-    } catch {
-        circular.lib.core.TicketNumberError.Malformed => fail StorageError.Unreadable,
-        circular.lib.core.CommentBodyError.Blank => fail StorageError.Unreadable,
-        circular.lib.core.CommentBodyError.TooLong => fail StorageError.Unreadable,
-        circular.lib.core.CommentBodyError.ContainsNul => fail StorageError.Unreadable,
-        StorageError.Failed => fail StorageError.Failed,
-        StorageError.TooLarge => fail StorageError.TooLarge,
-        StorageError.Unreadable => fail StorageError.Unreadable,
+    try { circular.ledger.comment_from_columns(id, ticket, columns)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }
 
 priv fn stored_author(kind: str, name: str) -> Option<circular.lib.core.Caller> fails { StorageError } {
-    if kind.is_empty() && name.is_empty() {
-        return .None
-    }
-    try {
-        if kind == "user" {
-            .Some(.User { name: circular.lib.core.CallerName.parse(name)? })
-        } else {
-            .Some(.Persona { kind: circular.lib.core.PersonaKind.parse(kind)?, name: circular.lib.core.PersonaName.parse(name)? })
-        }
-    } catch {
-        circular.lib.core.PersonaKindError.Unknown => fail StorageError.Unreadable,
-        circular.lib.core.PersonaNameError.Blank => fail StorageError.Unreadable,
-        circular.lib.core.PersonaNameError.TooLong => fail StorageError.Unreadable,
-        circular.lib.core.PersonaNameError.ContainsNul => fail StorageError.Unreadable,
-        circular.lib.core.CallerNameError.Blank => fail StorageError.Unreadable,
-        circular.lib.core.CallerNameError.TooLong => fail StorageError.Unreadable,
-        circular.lib.core.CallerNameError.ContainsNul => fail StorageError.Unreadable,
+    try { circular.ledger.stored_author(kind, name)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }
 
 priv fn stored_timestamp(text: str) -> circular.lib.core.CommentTimestamp fails { StorageError } {
-    try { circular.lib.core.CommentTimestamp.parse(text)? } catch {
-        circular.lib.core.CommentTimestampError.Malformed => fail StorageError.Unreadable,
+    try { circular.ledger.stored_timestamp(text)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }
 

@@ -30,12 +30,12 @@ priv struct TicketTypeList {
 
 priv const RENAME_BATCH: u64 = 100
 
-priv fn run_ticket_type_tool(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } {
+priv fn run_ticket_type_tool(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } {
     try {
         match call.name {
-            "create_ticket_type" => create_ticket_type(call)?,
-            "rename_ticket_type" => rename_ticket_type(call, move author)?,
-            "delete_ticket_type" => delete_ticket_type(call)?,
+            "create_ticket_type" => create_ticket_type(call, stamp)?,
+            "rename_ticket_type" => rename_ticket_type(call, stamp)?,
+            "delete_ticket_type" => delete_ticket_type(call, stamp)?,
             _ => list_ticket_types(call)?,
         }
     } catch {
@@ -53,7 +53,7 @@ priv fn run_ticket_type_tool(call: mcp.Tool.Call, move author: Option<circular.l
     }
 }
 
-priv fn create_ticket_type(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn create_ticket_type(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TicketTypeNameError,
     circular.lib.core.TicketTypeOpError,
@@ -65,11 +65,12 @@ priv fn create_ticket_type(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } 
     ensure_ticket_type_schema()?
     let existing = known_ticket_types(wanted)?
     let name = circular.lib.core.TicketType.add(move wanted, existing)?
+    let _ = record_event(circular.lib.core.LedgerState.empty(), .TicketType { id: next_type_id()?, event: .Added { name: name.clone() } }, stamp)?
     insert_ticket_type(name)?
     mcp.Tool.Result.structured(TicketTypeRecord { name: circular.lib.core.TicketTypeName.as_str(name).to_owned() })?
 }
 
-priv fn rename_ticket_type(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
+priv fn rename_ticket_type(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TicketTypeNameError,
     circular.lib.core.TicketTypeOpError,
@@ -89,11 +90,16 @@ priv fn rename_ticket_type(call: mcp.Tool.Call, move author: Option<circular.lib
     let to = circular.lib.core.TicketType.rename(from, move wanted, existing)?
     let new_name = circular.lib.core.TicketTypeName.as_str(to).to_owned()
     for old in stored {
+        let .Some(shift) = circular.lib.core.Shift.between(old.clone(), to.clone()) else {
+            continue
+        }
+        let configured = configured_type(old)?
+        let _ = record_event(type_ledger(configured.clone()), .TicketType { id: configured.id, event: .Renamed { shift } }, stamp)?
         let _ = Db.run(
             "UPDATE ticket_types SET key = ?, name = ? WHERE key = ?",
             [circular.lib.core.TicketTypeName.key(to), new_name.clone(), circular.lib.core.TicketTypeName.key(old)],
         )?
-        retype_tickets(old, to, author.clone())?
+        retype_tickets(old, to, stamp)?
     }
     mcp.Tool.Result.structured(TicketTypeRecord { name: new_name })?
 }
@@ -101,15 +107,19 @@ priv fn rename_ticket_type(call: mcp.Tool.Call, move author: Option<circular.lib
 priv fn retype_tickets(
     old: circular.lib.core.TicketTypeName,
     new: circular.lib.core.TicketTypeName,
-    move author: Option<circular.lib.core.HistoryAuthor>,
+    stamp: LedgerStamp,
 ) needs { Db } fails { StorageError } {
     let was: Option<circular.lib.core.TicketTypeName> = .Some(old.clone())
     let now: Option<circular.lib.core.TicketTypeName> = .Some(new.clone())
     let .Some(shift) = circular.lib.core.Shift.between(was, now) else {
         return
     }
-    let changes = present(circular.lib.core.TicketChanges.restore([.TicketType { shift: shift.clone() }]))?
-    let revision = present(circular.lib.core.TicketRevision.restore(move changes, .None))?
+    let .Some(changes) = circular.lib.core.TicketChanges.restore([.TicketType { shift }]) else {
+        fail StorageError.Unreadable
+    }
+    let .Some(revision) = circular.lib.core.TicketRevision.restore(move changes, .None) else {
+        fail StorageError.Unreadable
+    }
     let old_name = circular.lib.core.TicketTypeName.as_str(old).to_owned()
     loop {
         let numbers = linked_numbers("SELECT number FROM tickets WHERE ticket_type = ? LIMIT $RENAME_BATCH", old_name)?
@@ -119,13 +129,43 @@ priv fn retype_tickets(
         for text in numbers {
             let number = parsed_number(text)?
             let before = ticket_only(existing_ticket(number)?)
-            let after = record_change(number, .Some(before), .TicketRevised { revision: revision.clone() }, author.clone())?
+            let after = record_change(number, .Some(before), .TicketRevised { revision: revision.clone() }, stamp)?
             save_ticket(circular.lib.core.TicketState.ticket(after))?
         }
     }
 }
 
-priv fn delete_ticket_type(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
+priv fn next_type_id() -> circular.lib.core.TicketTypeId needs { Db } fails { StorageError } {
+    let next = ledger_number("SELECT CAST(COALESCE(MAX(CAST(key AS INTEGER)), 0) + 1 AS TEXT) FROM ledger WHERE entity = 'ticket_type'", [])?
+    let .Some(id) = circular.lib.core.TicketTypeId.restore(next) else {
+        fail StorageError.Unreadable
+    }
+    id
+}
+
+priv fn last_type_named(name: circular.lib.core.TicketTypeName) -> Option<circular.lib.core.TicketTypeId> needs { Db } fails { StorageError } {
+    let ids = linked_numbers(
+        "SELECT key FROM ledger WHERE entity = 'ticket_type' AND LOWER(json_extract(detail, '$$.changes[0].new')) = ? ORDER BY position DESC LIMIT 1",
+        circular.lib.core.TicketTypeName.key(name),
+    )?
+    if ids.is_empty() {
+        return .None
+    }
+    circular.lib.core.TicketTypeId.restore(stored_count(ids[0])?)
+}
+
+priv fn configured_type(name: circular.lib.core.TicketTypeName) -> circular.lib.core.ConfiguredType needs { Db } fails { StorageError } {
+    let .Some(id) = last_type_named(name)? else {
+        fail StorageError.Unreadable
+    }
+    circular.lib.core.ConfiguredType { id, name: name.clone() }
+}
+
+priv fn type_ledger(move configured: circular.lib.core.ConfiguredType) -> circular.lib.core.LedgerState {
+    circular.lib.core.LedgerState { ticket_types: [configured], ..circular.lib.core.LedgerState.empty() }
+}
+
+priv fn delete_ticket_type(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TicketTypeNameError,
     circular.lib.core.TicketTypeOpError,
@@ -144,6 +184,10 @@ priv fn delete_ticket_type(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } 
         count = tickets_of_type(deleted.clone())?
     }
     circular.lib.core.TicketType.remove(name, existing, count)?
+    for stored in existing {
+        let configured = configured_type(stored)?
+        let _ = record_event(type_ledger(configured.clone()), .TicketType { id: configured.id, event: .Removed { name: stored.clone() } }, stamp)?
+    }
     let _ = Db.run("DELETE FROM ticket_types WHERE key = ?", [circular.lib.core.TicketTypeName.key(name)])?
     mcp.Tool.Result.structured(DeletedTicketType { deleted })?
 }
@@ -217,9 +261,8 @@ priv fn listed_ticket_type(row: [str]) -> circular.lib.core.TicketTypeName fails
 }
 
 priv fn parsed_ticket_type(text: str) -> circular.lib.core.TicketTypeName fails { StorageError } {
-    try { circular.lib.core.TicketTypeName.parse(text)? } catch {
-        circular.lib.core.TicketTypeNameError.Blank => fail StorageError.Unreadable,
-        circular.lib.core.TicketTypeNameError.TooLong => fail StorageError.Unreadable,
+    try { circular.ledger.parsed_ticket_type(text)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }
 

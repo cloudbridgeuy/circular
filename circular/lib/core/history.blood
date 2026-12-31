@@ -31,30 +31,6 @@ pub struct TicketChanges {
 }
 
 @derive(Eq, Show)
-pub enum HistoryEvent {
-    TicketCreated
-    TicketChanged { changes: TicketChanges }
-    BlockerAdded { blocker: TicketNumber }
-    BlockerRemoved { blocker: TicketNumber }
-    CommentAdded { comment: CommentId }
-    CommentEdited { comment: CommentId }
-    CommentDeleted { comment: CommentId }
-    DocumentAdded { document: DocumentId, title: DocumentTitle }
-    DocumentEdited { document: DocumentId, title: DocumentTitle }
-    DocumentDeleted { document: DocumentId, title: DocumentTitle }
-    AttachmentAdded { attachment: AttachmentId, filename: AttachmentName }
-    AttachmentDeleted { attachment: AttachmentId, filename: AttachmentName }
-}
-
-@derive(Eq, Show)
-pub struct HistoryEntry {
-    pub ticket: TicketNumber
-    pub at: CommentTimestamp
-    pub origin: LedgerOrigin
-    pub event: HistoryEvent
-}
-
-@derive(Eq, Show)
 pub struct HistoryCursor {
     priv seq: u64
 }
@@ -66,23 +42,6 @@ pub enum HistoryCursorError {
 
 pub fn HistoryAuthor.of_persona(persona: Persona) -> HistoryAuthor {
     .Persona { kind: persona.kind, name: persona.name.clone(), granted_by: persona.granted_by.clone() }
-}
-
-pub fn HistoryEvent.of(event: LedgerEvent) -> HistoryEvent {
-    match event {
-        .TicketCreated { .. } => .TicketCreated,
-        .TicketRevised { revision } => .TicketChanged { changes: revision.changes.clone() },
-        .BlockerAdded { blocker } => .BlockerAdded { blocker: blocker.clone() },
-        .BlockerRemoved { blocker } => .BlockerRemoved { blocker: blocker.clone() },
-        .CommentAdded { comment } => .CommentAdded { comment: comment.id.clone() },
-        .CommentEdited { comment, .. } => .CommentEdited { comment: comment.clone() },
-        .CommentDeleted { comment } => .CommentDeleted { comment: comment.clone() },
-        .DocumentAdded { content } => .DocumentAdded { document: content.document.id.clone(), title: content.document.title.clone() },
-        .DocumentEdited { document, title, .. } => .DocumentEdited { document: document.clone(), title: title.clone() },
-        .DocumentDeleted { document, title } => .DocumentDeleted { document: document.clone(), title: title.clone() },
-        .AttachmentAdded { attachment } => .AttachmentAdded { attachment: attachment.id.clone(), filename: attachment.name.clone() },
-        .AttachmentDeleted { attachment, filename } => .AttachmentDeleted { attachment: attachment.clone(), filename: filename.clone() },
-    }
 }
 
 pub fn Shift.between<T: Eq + std.Clone>(move was: T, move now: T) -> Option<Shift<T>> {

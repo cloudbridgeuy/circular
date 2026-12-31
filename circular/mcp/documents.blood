@@ -75,13 +75,13 @@ priv struct UnknownDocument {
     id: circular.lib.core.DocumentId
 }
 
-priv fn run_document_tool(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } {
+priv fn run_document_tool(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } {
     try {
         match call.name {
-            "create_document" => create_document(call, move author)?,
-            "update_document" => update_document(call, move author)?,
+            "create_document" => create_document(call, stamp)?,
+            "update_document" => update_document(call, stamp)?,
             "list_documents" => list_documents(call)?,
-            "delete_document" => delete_document(call, move author)?,
+            "delete_document" => delete_document(call, stamp)?,
             _ => get_document(call)?,
         }
     } catch {
@@ -106,7 +106,7 @@ priv fn run_document_tool(call: mcp.Tool.Call, move author: Option<circular.lib.
     }
 }
 
-priv fn create_document(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
+priv fn create_document(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.DocumentTitleError,
     circular.lib.core.DocumentBodyError,
@@ -142,10 +142,16 @@ priv fn create_document(call: mcp.Tool.Call, move author: Option<circular.lib.co
         "INSERT INTO document_seq (scope, last) VALUES ('documents', ?) ON CONFLICT (scope) DO UPDATE SET last = excluded.last",
         ["$sequence"],
     )?
-    if document.owner is .Ticket { number } {
-        let content = circular.lib.core.DocumentContent { document: document.clone(), body }
-        let before = ticket_only(existing_ticket(number)?)
-        let _ = record_change(number, .Some(before), .DocumentAdded { content }, move author)?
+    let content = circular.lib.core.DocumentContent { document: document.clone(), body }
+    match document.owner {
+        .Ticket { number } => {
+            let before = ticket_only(existing_ticket(number)?)
+            let _ = record_change(number, .Some(before), .DocumentAdded { content }, stamp)?
+        }
+        .Project { key } => {
+            let before = project_ledger(projects[0].clone(), [], [circular.lib.core.CounterState { counter: .Documents, last }])
+            let _ = record_event(move before, .Project { key: key.clone(), event: .DocumentAdded { content } }, stamp)?
+        }
     }
     mcp.Tool.Result.structured(record)?
 }
@@ -190,7 +196,7 @@ priv fn get_document(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails 
     )?
 }
 
-priv fn update_document(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
+priv fn update_document(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.DocumentIdError,
     circular.lib.core.DocumentTitleError,
@@ -230,11 +236,17 @@ priv fn update_document(call: mcp.Tool.Call, move author: Option<circular.lib.co
         )?.is_empty(),
         .Append { body } => !circular.lib.core.DocumentBody.as_str(body).is_empty(),
     }
-    if document.owner is .Ticket { number } {
-        if rewritten || old_title != document.title {
-            let recorded: circular.lib.core.DocumentBodyChange = if rewritten { change.clone() } else { .Keep }
-            let before = documented_state(number, document.clone())?
-            let _ = record_change(number, .Some(before), .DocumentEdited { document: document.id.clone(), title: document.title.clone(), body: recorded }, move author)?
+    if rewritten || old_title != document.title {
+        let body: circular.lib.core.DocumentBodyChange = if rewritten { change.clone() } else { .Keep }
+        match document.owner {
+            .Ticket { number } => {
+                let before = documented_state(number, document.clone())?
+                let _ = record_change(number, .Some(before), .DocumentEdited { document: document.id.clone(), title: document.title.clone(), body }, stamp)?
+            }
+            .Project { key } => {
+                let before = documented_project(key, document.clone())?
+                let _ = record_event(move before, .Project { key: key.clone(), event: .DocumentEdited { document: document.id.clone(), title: document.title.clone(), body } }, stamp)?
+            }
         }
     }
     match change {
@@ -299,7 +311,7 @@ priv fn list_documents(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fail
     mcp.Tool.Result.structured(DocumentList { documents, after })?
 }
 
-priv fn delete_document(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
+priv fn delete_document(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.DocumentIdError,
     UnknownDocument,
@@ -310,9 +322,15 @@ priv fn delete_document(call: mcp.Tool.Call, move author: Option<circular.lib.co
     let id = circular.lib.core.DocumentId.parse(arguments.id)?
     ensure_document_schema()?
     let document = stored_metadata(move id)?
-    if document.owner is .Ticket { number } {
-        let before = documented_state(number, document.clone())?
-        let _ = record_change(number, .Some(before), .DocumentDeleted { document: document.id.clone(), title: document.title.clone() }, move author)?
+    match document.owner {
+        .Ticket { number } => {
+            let before = documented_state(number, document.clone())?
+            let _ = record_change(number, .Some(before), .DocumentDeleted { document: document.id.clone(), title: document.title.clone() }, stamp)?
+        }
+        .Project { key } => {
+            let before = documented_project(key, document.clone())?
+            let _ = record_event(move before, .Project { key: key.clone(), event: .DocumentDeleted { document: document.id.clone(), title: document.title.clone() } }, stamp)?
+        }
     }
     let _ = Db.run("DELETE FROM documents WHERE seq = CAST(? AS INTEGER)", ["${circular.lib.core.DocumentId.seq(document.id)}"])?
     mcp.Tool.Result.structured(DocumentReference { id: circular.lib.core.DocumentId.to_str(document.id) })?
@@ -325,6 +343,19 @@ priv fn documented_state(
     let ticket = existing_ticket(number)?
     let content = circular.lib.core.DocumentContent { document, body: stored_body("")? }
     circular.lib.core.TicketState.restore(move ticket, [], [], [move content], [])
+}
+
+priv fn documented_project(
+    key: circular.lib.core.ProjectKey,
+    move document: circular.lib.core.Document,
+) -> circular.lib.core.LedgerState needs { Db } fails { StorageError } {
+    ensure_project_schema()?
+    let projects = known_projects(key)?
+    if projects.is_empty() {
+        fail StorageError.Unreadable
+    }
+    let content = circular.lib.core.DocumentContent { document, body: stored_body("")? }
+    project_ledger(projects[0].clone(), [move content], [])
 }
 
 priv fn document_owner(move project: Option<str>, move ticket: Option<str>) -> circular.lib.core.DocumentOwner fails {
@@ -453,9 +484,8 @@ priv fn stored_document(
 }
 
 priv fn stored_title(text: str) -> circular.lib.core.DocumentTitle fails { StorageError } {
-    try { circular.lib.core.DocumentTitle.parse(text)? } catch {
-        circular.lib.core.DocumentTitleError.Blank => fail StorageError.Unreadable,
-        circular.lib.core.DocumentTitleError.TooLong => fail StorageError.Unreadable,
+    try { circular.ledger.stored_title(text)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }
 
@@ -466,8 +496,7 @@ priv fn stored_id(sequence: str) -> circular.lib.core.DocumentId fails { Storage
 }
 
 priv fn stored_count(text: str) -> u64 fails { StorageError } {
-    try { std.num.parse_u64(text)? } catch {
-        std.Malformed { .. } => fail StorageError.Unreadable,
-        std.Overflow { .. } => fail StorageError.Unreadable,
+    try { circular.ledger.stored_count(text)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }

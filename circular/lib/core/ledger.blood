@@ -13,7 +13,7 @@ pub struct TicketRevision {
 }
 
 @derive(Eq, Show)
-pub enum LedgerEvent {
+pub enum TicketEvent {
     TicketCreated { ticket: Ticket }
     TicketRevised { revision: TicketRevision }
     BlockerAdded { blocker: TicketNumber }
@@ -26,19 +26,6 @@ pub enum LedgerEvent {
     DocumentDeleted { document: DocumentId, title: DocumentTitle }
     AttachmentAdded { attachment: Attachment }
     AttachmentDeleted { attachment: AttachmentId, filename: AttachmentName }
-}
-
-@derive(Eq, Show)
-pub enum LedgerOrigin {
-    Opening
-    Change { author: Option<HistoryAuthor> }
-}
-
-@derive(Eq, Show)
-pub struct LedgerEntry {
-    pub origin: LedgerOrigin
-    pub at: CommentTimestamp
-    pub event: LedgerEvent
 }
 
 @derive(Eq, Show)
@@ -56,6 +43,10 @@ pub enum LedgerError {
     TicketAlreadyCreated
     ItemAlreadyPresent
     ItemMissing
+    NumberSkipped
+    MisplacedCounter
+    OutOfOrder
+    UnknownChange
 }
 
 pub fn TicketRevision.between(old: Ticket, new: Ticket) -> Option<TicketRevision> {
@@ -86,6 +77,10 @@ pub fn TicketRevision.restore(
     .Some(TicketRevision { changes, description })
 }
 
+pub fn TicketRevision.changes(revision: TicketRevision) -> view TicketChanges {
+    revision.changes
+}
+
 pub fn TicketRevision.description(revision: TicketRevision) -> view Option<TicketDescription> {
     revision.description
 }
@@ -101,7 +96,7 @@ pub fn TicketState.restore(
     TicketState { ticket, blockers, comments, documents, attachments }
 }
 
-pub fn TicketState.apply(move state: Option<TicketState>, move event: LedgerEvent) -> TicketState fails { LedgerError } {
+pub fn TicketState.apply(move state: Option<TicketState>, move event: TicketEvent) -> TicketState fails { LedgerError } {
     let .Some(current) = state else {
         let .TicketCreated { ticket } = event else {
             fail LedgerError.TicketNotCreated
@@ -160,38 +155,13 @@ pub fn TicketState.apply(move state: Option<TicketState>, move event: LedgerEven
             next.comments = kept
         }
         .DocumentAdded { content } => {
-            for held in next.documents {
-                if held.document.id == content.document.id {
-                    fail LedgerError.ItemAlreadyPresent
-                }
-            }
-            next.documents.push(content.clone())
+            next.documents = added_document(next.documents, content)?
         }
         .DocumentEdited { document, title, body } => {
-            let found = false
-            let edited: Vec<DocumentContent> = []
-            for held in next.documents {
-                if held.document.id == document {
-                    found = true
-                    edited.push(DocumentContent {
-                        document: Document.update(held.document.clone(), .Some(title.clone())),
-                        body: rewritten(held.body.clone(), body),
-                    })
-                } else {
-                    edited.push(held.clone())
-                }
-            }
-            if !found {
-                fail LedgerError.ItemMissing
-            }
-            next.documents = edited
+            next.documents = edited_document(next.documents, document, title, body)?
         }
         .DocumentDeleted { document, .. } => {
-            let kept = [held.clone() for held in next.documents if held.document.id != document]
-            if kept.len() == next.documents.len() {
-                fail LedgerError.ItemMissing
-            }
-            next.documents = kept
+            next.documents = removed_document(next.documents, document)?
         }
         .AttachmentAdded { attachment } => {
             for held in next.attachments {
@@ -212,10 +182,10 @@ pub fn TicketState.apply(move state: Option<TicketState>, move event: LedgerEven
     next
 }
 
-pub fn TicketState.replay(entries: [LedgerEntry]) -> Option<TicketState> fails { LedgerError } {
+pub fn TicketState.replay(events: [TicketEvent]) -> Option<TicketState> fails { LedgerError } {
     let state: Option<TicketState> = .None
-    for entry in entries {
-        state = .Some(TicketState.apply(state.clone(), entry.event.clone())?)
+    for event in events {
+        state = .Some(TicketState.apply(state.clone(), event.clone())?)
     }
     state
 }
@@ -286,6 +256,50 @@ priv fn revised(move ticket: Ticket, revision: TicketRevision) -> Ticket {
         }
     }
     next
+}
+
+priv fn added_document(documents: [DocumentContent], content: DocumentContent) -> Vec<DocumentContent> fails { LedgerError } {
+    let next = [held.clone() for held in documents]
+    for held in documents {
+        if held.document.id == content.document.id {
+            fail LedgerError.ItemAlreadyPresent
+        }
+    }
+    next.push(content.clone())
+    next
+}
+
+priv fn edited_document(
+    documents: [DocumentContent],
+    document: DocumentId,
+    title: DocumentTitle,
+    body: DocumentBodyChange,
+) -> Vec<DocumentContent> fails { LedgerError } {
+    let found = false
+    let edited: Vec<DocumentContent> = []
+    for held in documents {
+        if held.document.id == document {
+            found = true
+            edited.push(DocumentContent {
+                document: Document.update(held.document.clone(), .Some(title.clone())),
+                body: rewritten(held.body.clone(), body),
+            })
+        } else {
+            edited.push(held.clone())
+        }
+    }
+    if !found {
+        fail LedgerError.ItemMissing
+    }
+    edited
+}
+
+priv fn removed_document(documents: [DocumentContent], document: DocumentId) -> Vec<DocumentContent> fails { LedgerError } {
+    let kept = [held.clone() for held in documents if held.document.id != document]
+    if kept.len() == documents.len() {
+        fail LedgerError.ItemMissing
+    }
+    kept
 }
 
 priv fn rewritten(move body: DocumentBody, change: DocumentBodyChange) -> DocumentBody {

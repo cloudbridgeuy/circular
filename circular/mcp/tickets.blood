@@ -125,11 +125,11 @@ priv struct ParentCycle {
     path: Vec<circular.lib.core.TicketNumber>
 }
 
-priv fn run_ticket_tool(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } {
+priv fn run_ticket_tool(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } {
     try {
         match call.name {
-            "create_ticket" => create_ticket(call, move author)?,
-            "update_ticket" => update_ticket(call, move author)?,
+            "create_ticket" => create_ticket(call, stamp)?,
+            "update_ticket" => update_ticket(call, stamp)?,
             "list_tickets" => list_tickets(call)?,
             _ => get_ticket(call)?,
         }
@@ -178,7 +178,7 @@ priv fn run_ticket_tool(call: mcp.Tool.Call, move author: Option<circular.lib.co
     }
 }
 
-priv fn create_ticket(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
+priv fn create_ticket(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TeamKeyError,
     circular.lib.core.TicketTitleError,
@@ -276,7 +276,7 @@ priv fn create_ticket(call: mcp.Tool.Call, move author: Option<circular.lib.core
             record.parent.clone() ?? "",
         ],
     )?
-    let _ = record_change(ticket.number, .None, .TicketCreated { ticket: ticket.clone() }, move author)?
+    let _ = record_change(ticket.number, .None, .TicketCreated { ticket: ticket.clone() }, stamp)?
     mcp.Tool.Result.structured(record)?
 }
 
@@ -294,7 +294,7 @@ priv fn get_ticket(call: mcp.Tool.Call) -> mcp.Tool.Result needs { Db } fails {
     mcp.Tool.Result.structured(ticket_record(ticket))?
 }
 
-priv fn update_ticket(call: mcp.Tool.Call, move author: Option<circular.lib.core.HistoryAuthor>) -> mcp.Tool.Result needs { Db } fails {
+priv fn update_ticket(call: mcp.Tool.Call, stamp: LedgerStamp) -> mcp.Tool.Result needs { Db } fails {
     std.json.Bad,
     circular.lib.core.TicketNumberError,
     circular.lib.core.TicketTitleError,
@@ -426,7 +426,7 @@ priv fn update_ticket(call: mcp.Tool.Call, move author: Option<circular.lib.core
     }
     let record = ticket_record(ticket)
     if circular.lib.core.TicketRevision.between(before, ticket) is .Some(revision) {
-        let after = record_change(before.number, .Some(ticket_only(before)), .TicketRevised { revision: revision.clone() }, move author)?
+        let after = record_change(before.number, .Some(ticket_only(before)), .TicketRevised { revision: revision.clone() }, stamp)?
         save_ticket(circular.lib.core.TicketState.ticket(after))?
     }
     mcp.Tool.Result.structured(record)?
@@ -627,23 +627,14 @@ priv fn stored_lineage(number: circular.lib.core.TicketNumber) -> Vec<circular.l
 }
 
 priv fn stored_parent(text: str) -> Option<circular.lib.core.TicketNumber> fails { StorageError } {
-    if text.is_empty() {
-        return .None
+    try { circular.ledger.stored_parent(text)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
-    .Some(parsed_number(text)?)
 }
 
 priv fn parsed_number(text: str) -> circular.lib.core.TicketNumber fails { StorageError } {
-    try { circular.lib.core.TicketNumber.parse(text)? } catch {
-        circular.lib.core.TicketNumberError.Malformed => fail StorageError.Unreadable,
-    }
-}
-
-priv fn parent_text(parent: Option<circular.lib.core.TicketNumber>) -> Option<str> {
-    if parent is .Some(number) {
-        .Some(circular.lib.core.TicketNumber.to_str(number))
-    } else {
-        .None
+    try { circular.ledger.parsed_number(text)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }
 
@@ -700,12 +691,12 @@ priv fn stored_summary(row: [str]) -> TicketSummary fails { StorageError } {
             team: circular.lib.core.TeamKey.as_str(circular.lib.core.TicketNumber.team(number)).to_owned(),
             title: circular.lib.core.TicketTitle.as_str(title).to_owned(),
             status: circular.lib.core.TicketStatus.to_str(status),
-            project: project_key_text(project),
-            ticket_type: type_name_text(ticket_type),
-            priority: priority_text(priority),
-            due_date: due_date_text(due_date),
+            project: circular.ledger.project_key_text(project),
+            ticket_type: circular.ledger.type_name_text(ticket_type),
+            priority: circular.ledger.priority_text(priority),
+            due_date: circular.ledger.due_date_text(due_date),
             score: score_points(score),
-            parent: parent_text(parent),
+            parent: circular.ledger.parent_text(parent),
         }
     } catch {
         circular.lib.core.TicketNumberError.Malformed => fail StorageError.Unreadable,
@@ -762,33 +753,8 @@ priv fn stored_ticket(move number: circular.lib.core.TicketNumber) -> circular.l
 }
 
 priv fn ticket_from_columns(move number: circular.lib.core.TicketNumber, columns: [str]) -> circular.lib.core.Ticket fails { StorageError } {
-    if columns.len() != 9 {
-        fail StorageError.Unreadable
-    }
-    let project = stored_assignment(columns[3])?
-    let ticket_type = stored_type(columns[4])?
-    let priority = stored_priority(columns[5])?
-    let due_date = stored_due_date(columns[6])?
-    let score = stored_score(columns[7])?
-    let parent = stored_parent(columns[8])?
-    try {
-        circular.lib.core.Ticket {
-            number,
-            title: circular.lib.core.TicketTitle.parse(columns[0])?,
-            description: circular.lib.core.TicketDescription.parse(columns[1])?,
-            status: circular.lib.core.TicketStatus.parse(columns[2])?,
-            project,
-            ticket_type,
-            priority,
-            due_date,
-            score,
-            parent,
-        }
-    } catch {
-        circular.lib.core.TicketTitleError.Blank => fail StorageError.Unreadable,
-        circular.lib.core.TicketTitleError.TooLong => fail StorageError.Unreadable,
-        circular.lib.core.TicketDescriptionError.TooLong => fail StorageError.Unreadable,
-        circular.lib.core.TicketStatusError.Unknown => fail StorageError.Unreadable,
+    try { circular.ledger.ticket_from_columns(number, columns)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }
 
@@ -799,41 +765,30 @@ priv fn ticket_record(ticket: circular.lib.core.Ticket) -> TicketRecord {
         title: circular.lib.core.TicketTitle.as_str(ticket.title).to_owned(),
         description: circular.lib.core.TicketDescription.as_str(ticket.description).to_owned(),
         status: circular.lib.core.TicketStatus.to_str(ticket.status),
-        project: project_key_text(ticket.project),
-        ticket_type: type_name_text(ticket.ticket_type),
-        priority: priority_text(ticket.priority),
-        due_date: due_date_text(ticket.due_date),
+        project: circular.ledger.project_key_text(ticket.project),
+        ticket_type: circular.ledger.type_name_text(ticket.ticket_type),
+        priority: circular.ledger.priority_text(ticket.priority),
+        due_date: circular.ledger.due_date_text(ticket.due_date),
         score: score_points(ticket.score),
-        parent: parent_text(ticket.parent),
+        parent: circular.ledger.parent_text(ticket.parent),
     }
 }
 
 priv fn stored_priority(text: str) -> Option<circular.lib.core.Priority> fails { StorageError } {
-    if text.is_empty() {
-        return .None
-    }
-    try { .Some(circular.lib.core.Priority.parse(text)?) } catch {
-        circular.lib.core.PriorityError.Unknown => fail StorageError.Unreadable,
+    try { circular.ledger.stored_priority(text)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }
 
 priv fn stored_due_date(text: str) -> Option<circular.lib.core.DueDate> fails { StorageError } {
-    if text.is_empty() {
-        return .None
-    }
-    try { .Some(circular.lib.core.DueDate.parse(text)?) } catch {
-        circular.lib.core.DueDateError.Invalid => fail StorageError.Unreadable,
+    try { circular.ledger.stored_due_date(text)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }
 
 priv fn stored_score(text: str) -> Option<circular.lib.core.Score> fails { StorageError } {
-    if text.is_empty() {
-        return .None
-    }
-    try { .Some(circular.lib.core.Score.parse(std.num.parse_i64(text)?)?) } catch {
-        circular.lib.core.ScoreError.OutOfRange => fail StorageError.Unreadable,
-        std.Malformed { .. } => fail StorageError.Unreadable,
-        std.Overflow { .. } => fail StorageError.Unreadable,
+    try { circular.ledger.stored_score(text)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }
 
@@ -842,22 +797,6 @@ priv fn score_column(score: Option<u64>) -> str {
         "$points"
     } else {
         ""
-    }
-}
-
-priv fn priority_text(priority: Option<circular.lib.core.Priority>) -> Option<str> {
-    if priority is .Some(value) {
-        .Some(circular.lib.core.Priority.to_str(value))
-    } else {
-        .None
-    }
-}
-
-priv fn due_date_text(due_date: Option<circular.lib.core.DueDate>) -> Option<str> {
-    if due_date is .Some(date) {
-        .Some(circular.lib.core.DueDate.to_str(date))
-    } else {
-        .None
     }
 }
 
@@ -870,33 +809,13 @@ priv fn score_points(score: Option<circular.lib.core.Score>) -> Option<u64> {
 }
 
 priv fn stored_assignment(text: str) -> Option<circular.lib.core.ProjectKey> fails { StorageError } {
-    if text.is_empty() {
-        return .None
-    }
-    try { .Some(circular.lib.core.ProjectKey.parse(text)?) } catch {
-        circular.lib.core.ProjectKeyError.Malformed => fail StorageError.Unreadable,
-    }
-}
-
-priv fn project_key_text(project: Option<circular.lib.core.ProjectKey>) -> Option<str> {
-    if project is .Some(key) {
-        .Some(circular.lib.core.ProjectKey.as_str(key).to_owned())
-    } else {
-        .None
+    try { circular.ledger.stored_assignment(text)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }
 
 priv fn stored_type(text: str) -> Option<circular.lib.core.TicketTypeName> fails { StorageError } {
-    if text.is_empty() {
-        return .None
-    }
-    .Some(parsed_ticket_type(text)?)
-}
-
-priv fn type_name_text(ticket_type: Option<circular.lib.core.TicketTypeName>) -> Option<str> {
-    if ticket_type is .Some(name) {
-        .Some(circular.lib.core.TicketTypeName.as_str(name).to_owned())
-    } else {
-        .None
+    try { circular.ledger.stored_type(text)? } catch {
+        circular.ledger.Unreadable { .. } => fail StorageError.Unreadable,
     }
 }
