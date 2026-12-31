@@ -26,8 +26,11 @@ are public. The author’s instance is private. Run your own instance locally or
 - See who changed what and when with `list_history`, for one ticket, team, project, ticket type
   or persona (persona history needs a signed-in user). Text that is edited out or deleted stays
   in the history for good, so do not put secrets in tickets, comments or documents.
+- Read the whole ledger in order with `read_ledger`. Only a signed-in user can call it. It
+  returns everything ever written to the ledger, including edited and deleted text, so keep its
+  output as private as the database.
 
-## All 37 MCP tools
+## All 38 MCP tools
 
 | Area | Tools |
 | --- | --- |
@@ -40,7 +43,7 @@ are public. The author’s instance is private. Run your own instance locally or
 | Blockers and completion | `add_blocker`, `remove_blocker`, `list_blockers`, `completion_graph` |
 | Attachments | `attach_file`, `list_attachments`, `get_attachment`, `delete_attachment` |
 | Personas | `register_persona`, `list_personas`, `revoke_persona` |
-| History | `list_history` |
+| History | `list_history`, `read_ledger` |
 
 ## Deploy to Cloudflare
 

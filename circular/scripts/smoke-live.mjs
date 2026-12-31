@@ -47,6 +47,7 @@ const EXPECTED_TOOLS = {
   list_projects: shape([], ['after']),
   create_ticket_type: shape(['name']),
   list_history: shape([], ['ticket', 'team', 'project', 'ticket_type', 'persona', 'after']),
+  read_ledger: shape([], ['after']),
   list_ticket_types: shape([], ['after']),
   rename_ticket_type: shape(['name', 'new_name']),
   delete_ticket_type: shape(['name']),

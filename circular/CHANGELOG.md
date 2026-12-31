@@ -4,6 +4,24 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] - 2026-12-31
+
+### Added
+
+- Read the ledger in order (`CBUY-116`): one new tool, `read_ledger`, bringing the total from 37 to 38. It returns the whole ledger, oldest entry first, in pages, and takes an optional `after` position.
+  - Each entry is returned as stored, with its own ledger format version and every kept text. Long text comes in parts: an entry marked `more` continues on the next page.
+  - Only a signed-in user can call it. Every `agent` and `system` persona is refused, including `read-only` ones.
+  - `tools/list` marks it read-only, which makes 16 tools marked so. A `read-only` persona can still use only 15 of them.
+
+### Important
+
+- **`read_ledger` returns everything ever written to the ledger, including text that was later edited or deleted. Keep its output as private as the database itself.**
+- It only reads. This release has no tool that rebuilds a database from the ledger and copies nothing to R2.
+
+### Storage
+
+- No table or column changes and no upgrade step. If you are upgrading from before 1.8.0, read the 1.8.0 notes below first.
+
 ## [1.8.0] - 2026-12-30
 
 ### Added
