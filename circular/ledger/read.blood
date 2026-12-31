@@ -1,0 +1,26 @@
+namespace circular.ledger
+
+@derive(std.Json)
+pub struct PagedEntry {
+    pub position: u64
+    pub change: u64
+    pub version: u64
+    pub entity: str
+    pub key: str
+    pub at: str
+    pub author_type: str
+    pub author_name: str
+    pub granted_by: str
+    pub action: str
+    pub detail: str
+    pub texts: Vec<LedgerText>
+    @std.Json(omit_empty)
+    pub more: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct LedgerPage {
+    pub entries: Vec<PagedEntry>
+    @std.Json(omit_empty)
+    pub after: Option<str> = .None
+}

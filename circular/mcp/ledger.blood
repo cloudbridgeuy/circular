@@ -2,6 +2,9 @@ namespace circular.mcp
 
 priv const TEXT_PART: u64 = 5000
 priv const LEDGER_PAGE: u64 = 7
+priv const REPLY_BUDGET: u64 = 180000
+priv const SMALLEST_ROOM: u64 = 1000
+priv const WORST_GROWTH: u64 = 13
 
 priv struct LedgerStamp {
     change: circular.lib.core.ChangeNumber
@@ -12,6 +15,34 @@ priv struct LedgerStamp {
 priv struct PlacedRecord {
     position: circular.lib.core.HistoryCursor
     record: circular.ledger.LedgerRecord
+}
+
+@derive(std.Json)
+priv struct LedgerArguments {
+    after: Option<str>
+}
+
+@derive(Copy)
+priv struct TextCursor {
+    text: u64
+    offset: u64
+}
+
+@derive(Copy)
+priv enum Resume {
+    After { position: u64 }
+    Within { position: u64, cursor: TextCursor }
+}
+
+priv struct PagedTexts {
+    texts: Vec<circular.ledger.LedgerText>
+    cost: u64
+    next: Option<TextCursor>
+}
+
+priv struct TextPart {
+    number: str
+    bytes: u64
 }
 
 priv const INSERT_ENTRY: str = "INSERT INTO ledger (change, version, entity, key, at, author_type, author_name, granted_by, action, detail) "
@@ -142,6 +173,168 @@ priv fn keep_opening_bodies() needs { Db } fails { StorageError } {
     }
 }
 
+priv fn run_ledger_tool(call: mcp.Tool.Call, move caller: Option<circular.lib.core.Caller>) -> mcp.Tool.Result needs { Db } {
+    try {
+        let _ = signed_in_user(move caller)?
+        let arguments = call.decode<LedgerArguments>()?
+        let resume: Resume = if arguments.after is .Some(after) { resume_of(after)? } else { .After { position: 0 } }
+        mcp.Tool.Result.structured(ledger_page(move resume)?)?
+    } catch {
+        SignInRequired { .. } => refusal("only a signed-in user can read the ledger"),
+        circular.lib.core.HistoryCursorError.Malformed => refusal("read_ledger: after must be the after value of a previous reply"),
+        std.json.Bad { .. } => refusal("read_ledger needs a string after value"),
+        StorageError.Failed => refusal("storage failed"),
+        StorageError.TooLarge => refusal("the stored ledger is too large to read"),
+        StorageError.Unreadable => refusal("the stored ledger is unreadable"),
+        mcp.Error { .. } => refusal("the result could not be encoded"),
+    }
+}
+
+priv fn resume_of(after: str) -> Resume fails { circular.lib.core.HistoryCursorError } {
+    let parts = after.split(".")
+    let position = circular.lib.core.HistoryCursor.seq(circular.lib.core.HistoryCursor.parse(parts[0])?)
+    if parts.len() == 1 {
+        return .After { position }
+    }
+    if parts.len() != 3 {
+        fail circular.lib.core.HistoryCursorError.Malformed
+    }
+    .Within { position, cursor: TextCursor { text: cursor_number(parts[1])?, offset: cursor_number(parts[2])? } }
+}
+
+priv fn cursor_number(digits: str) -> u64 fails { circular.lib.core.HistoryCursorError } {
+    let number = try { std.text.parse_u64(digits)? } catch {
+        std.Malformed { .. } => fail circular.lib.core.HistoryCursorError.Malformed,
+        std.Overflow { .. } => fail circular.lib.core.HistoryCursorError.Malformed,
+    }
+    if "$number" != digits {
+        fail circular.lib.core.HistoryCursorError.Malformed
+    }
+    number
+}
+
+priv fn reply_cost(fragment: str) -> u64 {
+    fragment.len() + std.json.encode(fragment.clone()).len()
+}
+
+priv fn ledger_page(move resume: Resume) -> circular.ledger.LedgerPage needs { Db } fails { circular.lib.core.HistoryCursorError, StorageError } {
+    let through: u64 = 0
+    let from: Option<TextCursor> = .None
+    match move resume {
+        .After { position } => through = position,
+        .Within { position, cursor } => {
+            through = position - 1
+            from = .Some(move cursor)
+        }
+    }
+    let entries: Vec<circular.ledger.PagedEntry> = []
+    let used: u64 = 0
+    loop {
+        let rows = ledger_rows("TRUE", [], through, 1)?
+        if from is .Some(_) && (rows.is_empty() || circular.lib.core.HistoryCursor.seq(rows[0].position) != through + 1) {
+            fail circular.lib.core.HistoryCursorError.Malformed
+        }
+        if rows.is_empty() {
+            return circular.ledger.LedgerPage { entries }
+        }
+        let position = circular.lib.core.HistoryCursor.seq(rows[0].position)
+        let record = rows[0].record.clone()
+        let entry = circular.ledger.PagedEntry {
+            position,
+            change: record.change,
+            version: record.version,
+            entity: record.entity.clone(),
+            key: record.key.clone(),
+            at: record.at.clone(),
+            author_type: record.author_type.clone(),
+            author_name: record.author_name.clone(),
+            granted_by: record.granted_by.clone(),
+            action: record.action.clone(),
+            detail: record.detail.clone(),
+            texts: [],
+        }
+        used += reply_cost(std.json.encode(entry.clone()))
+        if !entries.is_empty() && used + SMALLEST_ROOM > REPLY_BUDGET {
+            return circular.ledger.LedgerPage { entries, after: .Some("HIS-$through") }
+        }
+        let paged = paged_texts("$position", move from, REPLY_BUDGET.saturating_sub(used))?
+        from = .None
+        used += paged.cost
+        entry.texts = paged.texts.clone()
+        if paged.next is .Some(next) {
+            entry.more = .Some(true)
+            entries.push(move entry)
+            return circular.ledger.LedgerPage { entries, after: .Some("HIS-$position.${next.text}.${next.offset}") }
+        }
+        entries.push(move entry)
+        through = position
+    }
+}
+
+priv fn paged_texts(position: str, move from: Option<TextCursor>, room: u64) -> PagedTexts needs { Db } fails { circular.lib.core.HistoryCursorError, StorageError } {
+    let names = text_names(position)?
+    let first: u64 = 0
+    let skipped: u64 = 0
+    if from is .Some(cursor) {
+        if cursor.text >= names.len() {
+            fail circular.lib.core.HistoryCursorError.Malformed
+        }
+        first = cursor.text
+        skipped = cursor.offset
+    }
+    let texts: Vec<circular.ledger.LedgerText> = []
+    let cost: u64 = 0
+    for index in first..names.len() {
+        let name = names[index].clone()
+        let offset = if index == first { skipped } else { 0 }
+        if !texts.is_empty() && cost + SMALLEST_ROOM > room {
+            return PagedTexts { texts, cost, next: .Some(TextCursor { text: index, offset }) }
+        }
+        cost += reply_cost(std.json.encode(circular.ledger.LedgerText { name: name.clone(), text: "" }))
+        let parts = text_parts(position, name)?
+        let total: u64 = 0
+        for part in parts {
+            total += part.bytes
+        }
+        if offset > 0 && offset >= total {
+            fail circular.lib.core.HistoryCursorError.Malformed
+        }
+        let taken: Vec<str> = []
+        let start: u64 = 0
+        for part in parts {
+            let end = start + part.bytes
+            if end > offset {
+                let chunk = text_chunk(position, name, part.number)?
+                let at = offset.saturating_sub(start)
+                if !chunk.is_char_boundary(at) {
+                    fail circular.lib.core.HistoryCursorError.Malformed
+                }
+                while at < chunk.len() {
+                    if cost + SMALLEST_ROOM > room && !(taken.is_empty() && texts.is_empty()) {
+                        let next = TextCursor { text: index, offset: start + at }
+                        if !taken.is_empty() {
+                            texts.push(circular.ledger.LedgerText { name: name.clone(), text: std.text.join(taken, "") })
+                        }
+                        return PagedTexts { texts, cost, next: .Some(move next) }
+                    }
+                    let left = std.num.max(room.saturating_sub(cost), SMALLEST_ROOM)
+                    let piece = chunk[at..chunk.len()].clone()
+                    if reply_cost(std.json.encode(piece.clone())) > left {
+                        let cut = std.text.floor_char_boundary(chunk, std.num.min(at + left / WORST_GROWTH, chunk.len()))
+                        piece = chunk[at..cut].clone()
+                    }
+                    cost += reply_cost(std.json.encode(piece.clone()))
+                    at += piece.len()
+                    taken.push(move piece)
+                }
+            }
+            start = end
+        }
+        texts.push(circular.ledger.LedgerText { name: name.clone(), text: std.text.join(taken, "") })
+    }
+    PagedTexts { texts, cost, next: .None }
+}
+
 priv fn read_ledger(after: u64) -> Vec<circular.lib.core.LedgerEntry> needs { Db } fails { circular.lib.core.UnknownLedgerVersion, StorageError } {
     [decoded_entry(placed)? for placed in ledger_rows("TRUE", [], after, LEDGER_PAGE)?]
 }
@@ -195,21 +388,34 @@ priv fn stored_cursor(position: str) -> circular.lib.core.HistoryCursor fails { 
 
 priv fn kept_texts(position: str) -> Vec<circular.ledger.LedgerText> needs { Db } fails { StorageError } {
     let texts: Vec<circular.ledger.LedgerText> = []
-    for name in linked_numbers("SELECT DISTINCT name FROM ledger_text WHERE position = CAST(? AS INTEGER)", position)? {
-        let parts: Vec<str> = []
-        for part in Db.run("SELECT CAST(part AS TEXT) FROM ledger_text WHERE position = CAST(? AS INTEGER) AND name = ? ORDER BY part", [position.clone(), name.clone()])? {
-            let rows = Db.run(
-                "SELECT chunk FROM ledger_text WHERE position = CAST(? AS INTEGER) AND name = ? AND part = CAST(? AS INTEGER)",
-                [position.clone(), name.clone(), part[0].clone()],
-            )?
-            if rows.len() != 1 || rows[0].len() != 1 {
-                fail StorageError.Unreadable
-            }
-            parts.push(rows[0][0].clone())
-        }
-        texts.push(circular.ledger.LedgerText { name: name.clone(), text: std.text.join(parts, "") })
+    for name in text_names(position)? {
+        let chunks = [text_chunk(position, name, part.number)? for part in text_parts(position, name)?]
+        texts.push(circular.ledger.LedgerText { name: name.clone(), text: std.text.join(chunks, "") })
     }
     texts
+}
+
+priv fn text_names(position: str) -> Vec<str> needs { Db } fails { StorageError } {
+    linked_numbers("SELECT DISTINCT name FROM ledger_text WHERE position = CAST(? AS INTEGER) ORDER BY name", position)?
+}
+
+priv fn text_parts(position: str, name: str) -> Vec<TextPart> needs { Db } fails { StorageError } {
+    let rows = Db.run(
+        "SELECT CAST(part AS TEXT), CAST(LENGTH(CAST(chunk AS BLOB)) AS TEXT) FROM ledger_text WHERE position = CAST(? AS INTEGER) AND name = ? ORDER BY part",
+        [position.clone(), name.clone()],
+    )?
+    [TextPart { number: row[0].clone(), bytes: stored_count(row[1])? } for row in rows]
+}
+
+priv fn text_chunk(position: str, name: str, part: str) -> str needs { Db } fails { StorageError } {
+    let rows = Db.run(
+        "SELECT chunk FROM ledger_text WHERE position = CAST(? AS INTEGER) AND name = ? AND part = CAST(? AS INTEGER)",
+        [position.clone(), name.clone(), part.clone()],
+    )?
+    if rows.len() != 1 || rows[0].len() != 1 {
+        fail StorageError.Unreadable
+    }
+    rows[0][0].clone()
 }
 
 priv fn ledger_number(statement: str, params: [str]) -> u64 needs { Db } fails { StorageError } {

@@ -2883,7 +2883,7 @@ test "a service token without an active persona granted by the current owner is 
     }
 }
 
-priv const READ_TOOLS: str = r#"["list_teams","get_team","get_ticket","list_tickets","get_project","list_projects","list_ticket_types","get_document","list_documents","list_comments","list_blockers","completion_graph","list_attachments","get_attachment","list_history"]"#
+priv const READ_TOOLS: str = r#"["list_teams","get_team","get_ticket","list_tickets","get_project","list_projects","list_ticket_types","get_document","list_documents","list_comments","list_blockers","completion_graph","list_attachments","get_attachment","list_history","read_ledger"]"#
 
 @derive(std.Json)
 priv struct ToolHints {
@@ -2948,7 +2948,7 @@ priv fn stored_data() -> str needs { Db } {
     snapshot
 }
 
-test "a read-only persona may use exactly the fifteen read tools and changes nothing" {
+test "a read-only persona may use exactly the sixteen read tools and changes nothing" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         assert created("BLD", "Builders")?
         for title in ["One", "Two", "Three"] {
@@ -2962,9 +2962,9 @@ test "a read-only persona may use exactly the fifteen read tools and changes not
         assert !refused(call("attach_file", valid_arguments("attach_file")))?
         assert granted(ANA, "Scout", "agent", "read-only", "scout.access")?
         let names = [tool.name.clone() for tool in listed_tools()?]
-        assert names.len() == 37
+        assert names.len() == 38
         let reads = read_names()?
-        assert reads.len() == 15
+        assert reads.len() == 16
         for name in reads {
             assert names.contains(name)
         }
@@ -2972,7 +2972,10 @@ test "a read-only persona may use exactly the fifteen read tools and changes not
         for name in names {
             let reply = call_as(SCOUT, name, valid_arguments(name))
             assert reply.contains("\"result\"")
-            if reads.contains(name) {
+            if name == "read_ledger" {
+                assert refused(reply)?
+                assert reply.contains("only a signed-in user can read the ledger")
+            } else if reads.contains(name) {
                 assert !refused(reply)?
                 assert !reply.contains("read-only")
             } else if name == "register_persona" || name == "list_personas" || name == "revoke_persona" {
@@ -3053,7 +3056,7 @@ test "a persona changes only its own comments while the user can change any" {
     }
 }
 
-test "the tool list labels exactly the fifteen read tools as read-only" {
+test "the tool list labels exactly the sixteen read tools as read-only" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
         let labelled: Vec<str> = []
         for tool in listed_tools()? {
@@ -4110,4 +4113,325 @@ test "an entry with an unknown version is refused by name and nothing is guessed
         }
         assert found == 2
     }
+}
+
+priv struct Download {
+    positions: Vec<u64>
+    records: Vec<circular.ledger.LedgerRecord>
+    pages: u64
+    split: Vec<u64>
+}
+
+priv fn downloaded() -> Download needs { Db } fails { std.json.Bad } {
+    let positions: Vec<u64> = []
+    let records: Vec<circular.ledger.LedgerRecord> = []
+    let split: Vec<u64> = []
+    let arguments = "{}"
+    let continued = false
+    let pages: u64 = 0
+    loop {
+        let reply = call_as(ANA, "read_ledger", arguments)
+        assert reply.len() < 262144
+        assert !refused(reply)?
+        let page = std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?.decode<circular.ledger.LedgerPage>()?
+        pages += 1
+        assert pages <= 200
+        for entry in page.entries {
+            let record = circular.ledger.LedgerRecord {
+                change: entry.change,
+                version: entry.version,
+                entity: entry.entity.clone(),
+                key: entry.key.clone(),
+                at: entry.at.clone(),
+                author_type: entry.author_type.clone(),
+                author_name: entry.author_name.clone(),
+                granted_by: entry.granted_by.clone(),
+                action: entry.action.clone(),
+                detail: entry.detail.clone(),
+                texts: entry.texts.clone(),
+            }
+            if continued {
+                let last = records.len() - 1
+                assert entry.position == positions[last]
+                let held = records[last].clone()
+                let texts = held.texts.clone()
+                assert circular.ledger.LedgerRecord { texts: [], ..record.clone() } == circular.ledger.LedgerRecord { texts: [], ..held.clone() }
+                for piece in record.texts {
+                    let joined = false
+                    for i in 0..texts.len() {
+                        if texts[i].name == piece.name {
+                            texts[i] = circular.ledger.LedgerText { name: piece.name.clone(), text: "${texts[i].text}${piece.text}" }
+                            joined = true
+                        }
+                    }
+                    if !joined {
+                        texts.push(piece.clone())
+                    }
+                }
+                records[last] = circular.ledger.LedgerRecord { texts, ..held }
+                if !split.contains(entry.position) {
+                    split.push(entry.position)
+                }
+            } else {
+                assert positions.is_empty() || entry.position > positions[positions.len() - 1]
+                positions.push(entry.position)
+                records.push(record.clone())
+            }
+            continued = entry.more ?? false
+        }
+        let .Some(after) = page.after else { break }
+        assert !page.entries.is_empty()
+        arguments = after_arguments(after)
+    }
+    assert !continued
+    Download { positions, records, pages, split }
+}
+
+priv fn comparable(position: u64, record: circular.ledger.LedgerRecord) -> str {
+    let texts = record.texts.clone()
+    texts.sort_by { a, b => a.name.cmp(b.name) }
+    "$position ${circular.ledger.LedgerRecord { texts, ..record.clone() }}"
+}
+
+priv fn downloaded_lines(download: Download) -> Vec<str> {
+    [comparable(download.positions[i], download.records[i].clone()) for i in 0..download.records.len()]
+}
+
+priv fn stored_lines() -> Vec<str> needs { Db } fails { StorageError } {
+    let lines: Vec<str> = []
+    let after: u64 = 0
+    loop {
+        let page = ledger_rows("TRUE", [], after, LEDGER_PAGE)?
+        if page.is_empty() {
+            break
+        }
+        for placed in page {
+            after = circular.lib.core.HistoryCursor.seq(placed.position)
+            let record = placed.record.clone()
+            record.texts = kept_texts("$after")?
+            lines.push(comparable(after, record))
+        }
+    }
+    lines
+}
+
+priv fn assert_every_entry_once(download: Download) needs { Db } fails { StorageError } {
+    let expected = stored_lines()?
+    let got = downloaded_lines(download)
+    assert got.len() == expected.len()
+    for i in 0..got.len() {
+        assert got[i] == expected[i]
+    }
+}
+
+priv fn rebuilt(download: Download) -> circular.lib.core.LedgerState fails {
+    circular.lib.core.HistoryCursorError,
+    circular.lib.core.UnknownLedgerVersion,
+    circular.ledger.Unreadable,
+    circular.lib.core.LedgerError,
+} {
+    let entries: Vec<circular.lib.core.LedgerEntry> = []
+    for i in 0..download.records.len() {
+        let position = circular.lib.core.HistoryCursor.parse("HIS-${download.positions[i]}")?
+        entries.push(circular.ledger.LedgerRecord.decode(position, download.records[i].clone())?)
+    }
+    circular.lib.core.LedgerState.replay(entries, .None)?
+}
+
+priv fn ledger_reply(arguments: str) -> str needs { Db } fails { std.json.Bad } {
+    let reply = call_as(ANA, "read_ledger", arguments)
+    assert !refused(reply)?
+    std.json.Cursor.new(std.bytes.of_str(reply)).field("result")?.field("structuredContent")?.raw()?.to_str() ?? ""
+}
+
+test "the owner reads each entry of every kind with all its fields and kept texts, deleted ones included" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped, Db.AppendOnly } {
+        assert granted(ANA, "Scribe", "agent", "read-write", "scribe.access")?
+        for step in mixed_changes() {
+            assert !refused(call_as(step.0, step.1, step.2))?
+        }
+        let entries = entry_count()?
+        let tables = stored_rows()?
+        let download = downloaded()?
+        assert entry_count()? == entries
+        assert stored_rows()? == tables
+        assert_every_entry_once(download)?
+        for entity in ["team", "project", "ticket_type", "persona", "ticket"] {
+            assert !([record.key.clone() for record in download.records if record.entity == entity]).is_empty()
+        }
+        let lines = std.text.join(downloaded_lines(download), "\n")
+        for removed in ["third", "scrap", "First draft", "comment_deleted", "document_deleted", "attachment_deleted"] {
+            assert lines.contains(removed)
+        }
+        let team = ledger_number("SELECT CAST(position AS TEXT) FROM ledger WHERE entity = 'team' AND key = 'BLD' AND action = 'changed'", [])?
+        let before = ledger_reply(after_arguments("HIS-${team - 1}"))?
+        assert before.starts_with("{\"entries\":[{\"position\":$team,\"change\":")
+        assert before.contains(r#","version":1,"entity":"team","key":"BLD","at":"1970-01-01T00:00:00Z","author_type":"agent","author_name":"Scribe","granted_by":"ana@example.com","action":"changed","detail":"{\"changes\":[{\"field\":\"name\",\"old\":\"Builders\",\"new\":\"Makers\"}]}","texts":[]}"#)
+    }
+}
+
+test "an entry of a newer version is returned as stored with its own version" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped, Db.AppendOnly } {
+        assert done(ANA, "create_team", r#"{"key":"BLD","name":"Builders"}"#)?
+        let _ = Db.run("INSERT INTO ledger (change, version, entity, key, at, author_type, author_name, granted_by, action, detail) VALUES (9, 2, 'milestone', 'M-1', 'later', 'robot', 'R', '', 'reached', 'not json')", [])?
+        let position = ledger_number("SELECT CAST(MAX(position) AS TEXT) FROM ledger", [])?
+        let _ = Db.run("INSERT INTO ledger_text (position, name, part, chunk) VALUES (CAST(? AS INTEGER), 'novel', 0, 'kept as is')", ["$position"])?
+        let download = downloaded()?
+        assert_every_entry_once(download)?
+        assert download.records[download.records.len() - 1].version == 2
+    }
+}
+
+test "the tool output alone rebuilds the whole state across pages, from 1.7.1 data through edits and deletions" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped, Db.AppendOnly } {
+        write_release_1_7_1_data()?
+        write_other_1_7_1_data()?
+        assert !refused(call("list_teams", "{}"))?
+        for i in 0..6 {
+            std.sys.Clock.Test.advance(std.time.seconds(1))
+            let body = repeated("$i long words ", 4000)
+            assert done(ANA, "create_document", "{\"title\":\"Big\",\"project\":\"site\",\"body\":\"$body\"}")?
+        }
+        for i in 0..30 {
+            assert done(ANA, "add_comment", comment_addition("BLD-1", "note $i"))?
+        }
+        for i in 0..40 {
+            let text = repeated(if i % 2 == 0 { "\\n" } else { "\\t" }, 7000)
+            assert done(ANA, "update_ticket", "{\"number\":\"BLD-3\",\"description\":\"$text\"}")?
+        }
+        assert done(ANA, "edit_comment", r#"{"id":"CMT-1","body":"Signed again"}"#)?
+        assert done(ANA, "delete_comment", r#"{"id":"CMT-2"}"#)?
+        assert done(ANA, "delete_document", r#"{"id":"DOC-1"}"#)?
+        let download = downloaded()?
+        assert download.pages > 1
+        assert_every_entry_once(download)?
+        assert !([record.key.clone() for record in download.records if record.entity == "counter"]).is_empty()
+        let state = rebuilt(download)?
+        assert replayed_rows(state) == replayed_rows(circular.lib.core.LedgerState.replay(whole_ledger()?, .None)?)
+        assert replayed_rows(state) == stored_rows()?
+    }
+}
+
+test "an entry larger than a reply arrives in parts across replies with nothing lost, repeated or cut" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped, Db.AppendOnly } {
+        write_release_1_7_1_data()?
+        write_other_1_7_1_data()?
+        let multibyte = repeated("aé€😀", 40000)
+        let escaped = repeated("\"\\\u{1}\u{1f}\n\t", 30000)
+        let _ = Db.run("UPDATE documents SET body = ? WHERE seq = 1", [multibyte.clone()])?
+        let _ = Db.run("UPDATE documents SET body = ? WHERE seq = 2", [escaped.clone()])?
+        assert !refused(call("list_teams", "{}"))?
+        assert done(ANA, "create_team", r#"{"key":"NEW","name":"After"}"#)?
+        let download = downloaded()?
+        assert_every_entry_once(download)?
+        assert download.split.len() >= 2
+        let bodies: Vec<str> = []
+        for record in download.records {
+            for held in record.texts {
+                if held.name == "body" {
+                    bodies.push(held.text.clone())
+                }
+            }
+        }
+        assert bodies.contains(multibyte)
+        assert bodies.contains(escaped)
+    }
+}
+
+test "only a signed-in user can read the ledger and a refusal holds no ledger data" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert done(ANA, "create_team", r#"{"key":"BLD","name":"sentinel-team"}"#)?
+        for persona in [
+            ("Reader", "agent", "read-only", "scout.access"),
+            ("Scribe", "agent", "read-write", "scribe.access"),
+            ("Nightly", "system", "read-only", "nightly.access"),
+            ("Writer", "system", "read-write", "writer.access"),
+        ] {
+            assert granted(ANA, persona.0, persona.1, persona.2, persona.3)?
+        }
+        for caller in [SCOUT, SCRIBE, NIGHTLY, token_caller("writer.access"), ""] {
+            for arguments in ["{}", r#"{"after":"HIS-1"}"#] {
+                let reply = call_as(caller, "read_ledger", arguments)
+                assert refused(reply)?
+                assert reply.contains("only a signed-in user can read the ledger")
+                for data in ["sentinel", "example.com", "entries", "HIS-", ".access"] {
+                    assert !reply.contains(data)
+                }
+            }
+        }
+        for arguments in [r#"{"after":"nonsense"}"#, "{}"] {
+            assert !call_as(SCRIBE, "read_ledger", arguments).contains("sentinel")
+        }
+        assert ledger_reply("{}")?.contains("sentinel-team")
+    }
+}
+
+test "a malformed after is refused and an after at or past the end returns an empty list" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory } {
+        assert done(ANA, "create_team", r#"{"key":"BLD","name":"Builders"}"#)?
+        for after in ["\"\"", "\"12\"", "\"HIS-\"", "\"HIS-x\"", "\"HIS--1\"", "\"HIS-1.\"", "\"HIS-1.0\"", "\"HIS-1.a.0\"", "\"BLD-1\"", "\"HIS-99999999999999999999\""] {
+            assert refused_ledger("{\"after\":$after}", "read_ledger: after must be the after value of a previous reply")?
+        }
+        for after in ["5", "true", "[]", "{}"] {
+            assert refused_ledger("{\"after\":$after}", "read_ledger needs a string after value")?
+        }
+        for after in [entry_count()?, entry_count()? + 1, 1000000] {
+            assert ledger_reply(after_arguments("HIS-$after"))? == r#"{"entries":[]}"#
+        }
+    }
+}
+
+test "an after that points inside a character or outside a kept text is refused" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Db.Memory, Db.Capped, Db.AppendOnly } {
+        write_release_1_7_1_data()?
+        let body = repeated("aé€😀", 40000)
+        let _ = Db.run("UPDATE documents SET body = ? WHERE seq = 1", [body.clone()])?
+        assert !refused(call("list_teams", "{}"))?
+        let arguments = "{}"
+        let cut = ""
+        let delivered: u64 = 0
+        let pages: u64 = 0
+        while cut == "" {
+            pages += 1
+            assert pages <= 200
+            let page = std.json.decode<circular.ledger.LedgerPage>(ledger_reply(arguments)?)?
+            let .Some(after) = page.after.clone() else { assert false }
+            let last = page.entries[page.entries.len() - 1].clone()
+            if (last.more ?? false) && !last.texts.is_empty() && last.texts[last.texts.len() - 1].name == "body" {
+                cut = after.clone()
+                delivered = last.texts[last.texts.len() - 1].text.len()
+            }
+            arguments = after_arguments(after)
+        }
+        let parts = cut.split(".")
+        assert parts.len() == 3
+        assert parts[2] == "$delivered"
+        let message = "read_ledger: after must be the after value of a previous reply"
+        let inside: u64 = 0
+        for moved in 1..4 {
+            let offset = delivered + moved
+            if !body.is_char_boundary(offset) {
+                inside += 1
+                assert refused_ledger(after_arguments("${parts[0]}.${parts[1]}.$offset"), message)?
+            }
+        }
+        assert inside > 0
+        for forged in [
+            "${parts[0]}.${parts[1]}.${body.len() + 1}",
+            "${parts[0]}.${parts[1]}.99999999999999999999",
+            "${parts[0]}.1.$delivered",
+            "${parts[0]}.99.0",
+        ] {
+            assert refused_ledger(after_arguments(forged), message)?
+        }
+        let resumed = std.json.decode<circular.ledger.LedgerPage>(ledger_reply(after_arguments(cut))?)?
+        let next = resumed.entries[0].texts[0].text.clone()
+        assert !next.is_empty()
+        assert body[delivered..delivered + next.len()] == next
+    }
+}
+
+priv fn refused_ledger(arguments: str, message: str) -> bool needs { Db } fails { std.json.Bad } {
+    let reply = call_as(ANA, "read_ledger", arguments)
+    refused(reply)? && reply.contains(message)
 }

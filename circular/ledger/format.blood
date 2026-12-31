@@ -1,6 +1,6 @@
 namespace circular.ledger
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct LedgerText {
     pub name: str
     pub text: str

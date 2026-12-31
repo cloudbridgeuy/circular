@@ -118,7 +118,7 @@ priv fn admit(move verified: VerifiedCaller) -> Actor needs { Db } fails { circu
 priv fn tool_effect(name: str) -> circular.lib.core.Effect {
     match name {
         "get_team" | "list_teams" | "get_ticket" | "list_tickets" | "get_project" | "list_projects" | "list_ticket_types" => .Reads,
-        "get_document" | "list_documents" | "list_comments" | "list_blockers" | "completion_graph" | "list_attachments" | "get_attachment" | "list_history" => .Reads,
+        "get_document" | "list_documents" | "list_comments" | "list_blockers" | "completion_graph" | "list_attachments" | "get_attachment" | "list_history" | "read_ledger" => .Reads,
         _ => .Changes,
     }
 }
@@ -190,6 +190,8 @@ priv fn run_named_tool(
         run_graph_tool(call)
     } else if call.name == "list_history" {
         run_history_tool(call, move caller)
+    } else if call.name == "read_ledger" {
+        run_ledger_tool(call, move caller)
     } else if call.name == "attach_file" || call.name == "list_attachments" || call.name == "get_attachment" || call.name == "delete_attachment" {
         run_attachment_tool(call, stamp)
     } else if call.name == "register_persona" || call.name == "list_personas" || call.name == "revoke_persona" {
@@ -302,6 +304,9 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
     let list_history_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"ticket":{"type":"string","description":"a ticket number such as BLD-1"},"team":{"type":"string","description":"a team key"},"project":{"type":"string","description":"a project key"},"ticket_type":{"type":"string","description":"a ticket type name, current or past; the type that held it last"},"persona":{"type":"string","description":"a persona name"},"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
     )?
+    let read_ledger_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"after":{"type":"string","description":"the after value of the previous reply, to get the next page"}}}"#,
+    )?
     let register_persona_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"name":{"type":"string","description":"1 to 100 characters, unique ignoring ASCII case, never reusable"},"type":{"type":"string","enum":["agent","system"]},"permission":{"type":"string","enum":["read-only","read-write"]},"client_id":{"type":"string","description":"the Client ID of the Cloudflare service token, never its secret"}},"required":["name","type","permission","client_id"]}"#,
     )?
@@ -346,6 +351,7 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
         mcp.Tool.new("get_attachment", "Read an attachment and its content by its ID.", move get_attachment_schema),
         mcp.Tool.new("delete_attachment", "Delete an attachment and its content.", move delete_attachment_schema),
         mcp.Tool.new("list_history", "List who changed one ticket, team, project, ticket type or persona, when and what changed, oldest first, at most 7 per call. Give exactly one of them. Project history includes its documents. Persona history needs a signed-in user.", move list_history_schema),
+        mcp.Tool.new("read_ledger", "Read the whole ledger with every kept text, deleted text included, oldest entry first, in pages. A long entry continues on the next page. Only a signed-in user can.", move read_ledger_schema),
         mcp.Tool.new("register_persona", "Grant an AI agent or a script access through its Cloudflare service token. Only a signed-in user can.", move register_persona_schema),
         mcp.Tool.new("list_personas", "List personas, revoked ones included, ordered by name, at most 50 per call. Only a signed-in user can.", move list_personas_schema),
         mcp.Tool.new("revoke_persona", "Revoke a persona for good. Only a signed-in user can.", move revoke_persona_schema),
