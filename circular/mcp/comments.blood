@@ -243,6 +243,7 @@ priv fn ensure_comment_schema() needs { Db } fails { StorageError } {
         ensure_comment_column(column)?
     }
     let _ = Db.run("CREATE TABLE IF NOT EXISTS comment_seq (scope TEXT PRIMARY KEY, last TEXT NOT NULL)", [])?
+    let _ = Db.run("CREATE INDEX IF NOT EXISTS comments_by_ticket ON comments (ticket, seq)", [])?
 }
 
 priv fn ensure_comment_column(column: str) needs { Db } fails { StorageError } {

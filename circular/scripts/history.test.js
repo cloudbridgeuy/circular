@@ -325,3 +325,24 @@ test('the database refuses to change history after an upgrade from a version wit
   }
   await historyCannotChange(circular);
 });
+
+test('text search and comment lists look comments up by ticket instead of scanning them all', async () => {
+  const { database, succeed, openTicket } = setup();
+  await openTicket();
+  await succeed('add_comment', { ticket: 'BLD-1', body: 'needle' });
+  const ran = new Set();
+  const prepare = database.prepare.bind(database);
+  database.prepare = statement => {
+    ran.add(statement);
+    return prepare(statement);
+  };
+  assert.equal((await succeed('list_tickets', { query: 'needle' })).tickets.length, 1);
+  assert.equal((await succeed('list_comments', { ticket: 'BLD-1' })).comments.length, 1);
+  database.prepare = prepare;
+  const steps = [...ran]
+    .filter(statement => statement.startsWith('SELECT') && statement.includes('FROM comments'))
+    .flatMap(statement => prepare(`EXPLAIN QUERY PLAN ${statement}`).all().map(step => step.detail))
+    .filter(detail => /\bcomments\b/.test(detail));
+  assert.ok(steps.length > 0);
+  assert.deepEqual(steps.filter(detail => detail.startsWith('SCAN')), []);
+});
