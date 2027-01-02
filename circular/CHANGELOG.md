@@ -4,6 +4,16 @@ All notable changes to Circular are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.1] - 2027-01-02
+
+### Fixed
+
+- Use far fewer database rows for word search and comment listing (`CBUY-13`). Word search (`list_tickets` with `query`) and `list_comments` looked at every comment, which could use up Cloudflare's free daily limit of 5,000,000 rows read. On a local server with made-up data (250 tickets, 750 comments), a one-word search went from 180,402 rows read to 1,498. Search still reads every ticket.
+
+### Storage
+
+- Adds the SQLite index `comments_by_ticket` on `comments (ticket, seq)`, created on first use. No upgrade step is needed. No tool, reply or saved data changes.
+
 ## [1.9.0] - 2026-12-31
 
 ### Added
